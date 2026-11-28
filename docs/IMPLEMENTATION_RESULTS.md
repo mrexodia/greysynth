@@ -3465,3 +3465,36 @@ at `1.4402x`. Comparison flag consumers improves from 2/24 to 12/24,
 mixed-sort arithmetic projection from 1/18 to 9/18, and cross-limb quality from
 `2.055x` to `1.957x`. Aggregate-only validation improves from 21/47 at
 `1.5363x` to 26/47 at `1.3896x`. No individual validation case was inspected.
+
+## Milestone-82 verification
+
+The unchanged `4da3f48` build was replay-audited across Leeky-v2 core64,
+Leeky-v2 typed32, and the v1 balanced held-out panel. Artifacts are:
+
+```text
+/tmp/m82-v2-core64/out.jsonl
+/tmp/m82-v2-64-score.txt
+/tmp/m82-v2-typed32/out.jsonl
+/tmp/m82-v2-typed32-score.txt
+/tmp/m82-v1-heldout/out.jsonl
+```
+
+The combined 64-bit v2 score establishes 868/868 cases with zero refutations,
+unknowns, errors, or timeouts, 844 strict reductions, 474/868
+exact-or-better outputs, and aggregate quality `1.7668x`. Core64 alone establishes 660/660 with 652 strict:
+core-capabilities records 253/448 exact at `1.6842x`, OSES-inspired 78/190 at
+`2.6833x`, and core regression 22/22 at `1.0000x`. Aggregate-only core
+validation is 65/124 exact at `1.9125x`; no individual validation case was
+inspected.
+
+The independent 32-bit typed portability run establishes 208/208 with zero
+refutations, unknowns, errors, or timeouts and 192 strict reductions.
+Typed-boundaries reproduces 113/200 exact at `1.4299x`, while typed regression
+remains 8/8 at `1.0000x`. Aggregate-only typed32 validation is 12/31 exact at
+`1.9339x`; no individual validation case was inspected.
+
+The v1 balanced held-out audit establishes 120/120 with zero refutations,
+unknowns, errors, or timeouts. All 112 transformed rows strictly decrease,
+53/112 meet the reference, and transformed quality is `1.7315x`; all 8/8
+controls remain unchanged at `1.0000x`. These figures were computed in
+aggregate only, without inspecting any individual held-out case.
