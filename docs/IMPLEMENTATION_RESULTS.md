@@ -2791,6 +2791,23 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-74 prune sweep #6 and held-out checkpoint
+
+The unchanged `a79118d7` build audited all 1,022 remaining frontier rows. All
+rows establish with zero refutations; one L5 parallel unknown establishes in
+isolated replay. Retained artifacts are `/tmp/r74-l5`, `l5-isolated`, `l6`,
+`l7`, `l8`, and `other`.
+
+After applying all 34 cumulative overlays, the rebuilt frontier contains 924
+non-exact rows, zero untested rows, 238 core-hard rows, and 62 smoke rows. The
+corpus scoreboard is 54,094 proved, 0 refuted, and 51,724/52,648
+exact-or-better (`98.245%`).
+
+Milestone-74 held-out evaluation was run exactly once and inspected only in
+aggregate: 120/120 established, 0 refutations/timeouts, 112/112 transformed
+strict reductions, 53/112 reference hits, transformed quality `1.7397x`, and
+8/8 controls unchanged at `1.0000x`. No individual held-out case was inspected.
+
 ## Round-73B sprint: allocation-free factored3 masks
 
 Round 73B precomputes the 15-entry truth masks for each side of the three-variable
