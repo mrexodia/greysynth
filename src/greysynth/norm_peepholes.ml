@@ -4,6 +4,36 @@ Every emitted rewrite remains subject to the common proof gate. *)
 open Config
 include Norm_common
 
+let rec low_zero_bits ?(depth = 6) expression =
+  let width = E.sizeof expression in
+  if depth <= 0 then 0
+  else
+    let next value = low_zero_bits ~depth:(depth - 1) value in
+    match expression with
+    | E.Cst value ->
+        let value = Bitvector.value_of value in
+        if Z.equal value Z.zero then width else min width (Z.trailing_zeros value)
+    | E.Unary { f = E.Minus; x; _ } -> next x
+    | E.Binary { f = E.Mul; x; y; _ } -> min width (next x + next y)
+    | E.Binary { f = E.Lsl; x; y = E.Cst amount; _ } ->
+        min width (next x + bounded_count width amount)
+    | E.Binary { f = E.And; x; y; _ } -> max (next x) (next y)
+    | E.Binary { f = (E.Plus | E.Or | E.Xor); x; y; _ } -> min (next x) (next y)
+    | E.Binary { f = E.Minus; x; y; _ } ->
+        let shared_delta shared = function
+          | E.Binary { f = E.Xor; x = first; y = second; _ } ->
+              if E.is_equal first shared then Some second
+              else if E.is_equal second shared then Some first else None
+          | _ -> None
+        in
+        let base = min (next x) (next y) in
+        (match shared_delta y x with
+        | Some delta -> max base (next delta)
+        | None -> (match shared_delta x y with
+            | Some delta -> max base (next delta)
+            | None -> base))
+    | _ -> 0
+
 let rec peepholes evaluate expression =
   let width = E.sizeof expression in
   let zero = zeros width and one = integer width 1 in
@@ -276,6 +306,124 @@ let rec peepholes evaluate expression =
         match constant_value x, constant_value y with
         | Some _, Some _ -> (try [ E.constant (evaluate expression 0) ] with _ -> [])
         | _ -> []
+      in
+      let low_zero_product () =
+        if f <> E.Mul then []
+        else
+          let truncated base_side other = match base_side with
+            | E.Unary { f = E.Uext extension;
+                        x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ }
+              when E.sizeof base = width && extension = width - hi - 1
+                   && low_zero_bits other >= width - hi - 1 ->
+                [ E.binary E.Mul base other ]
+            | _ -> []
+          in
+          let nilpotent =
+            let left = low_zero_bits x and right = low_zero_bits y in
+            if left > 0 && right > 0 && left + right >= width then [ zero ] else []
+          in
+          truncated x y @ truncated y x @ nilpotent
+      in
+      let xor_delta () =
+        let and_other source = function
+          | E.Binary { f = E.And; x; y; _ } when same x source -> Some y
+          | E.Binary { f = E.And; x; y; _ } when same y source -> Some x
+          | _ -> None
+        in
+        let scaled expected source = function
+          | E.Binary { f = E.Mul; x; y; _ } ->
+              let check coefficient body = match constant_value coefficient,
+                                                   and_other source body with
+                | Some value, Some other
+                  when Z.equal (Bitvector.value_of value) expected -> Some other
+                | _ -> None
+              in
+              (match check x y with Some _ as result -> result | None -> check y x)
+          | _ -> None
+        in
+        if f = E.Plus then
+          let negative_two = Z.sub (Z.shift_left Z.one width) (Z.of_int 2) in
+          let combine source term = match scaled negative_two source term with
+            | Some other -> [ E.binary E.Minus (E.binary E.Xor source other) other ]
+            | None -> []
+          in combine x y @ combine y x
+        else if f = E.Minus then
+          (match scaled (Z.of_int 2) x y with
+          | Some other -> [ E.binary E.Minus (E.binary E.Xor x other) other ]
+          | None -> [])
+        else []
+      in
+      let bilinear_nilpotent () =
+        if f <> E.Minus then []
+        else
+          let direct = match x, y with
+            | E.Binary { f = E.Mul;
+                         x = (E.Binary { f = E.Xor; x = u; y = a; _ } as a_prime);
+                         y = (E.Binary { f = E.Xor; x = v; y = b; _ } as b_prime); _ },
+              E.Binary { f = E.Plus;
+                         x = E.Binary { f = E.Mul; x = aa;
+                                        y = E.Binary { f = E.Minus; x = bp; y = bb; _ }; _ };
+                         y = E.Binary { f = E.Mul; x = ba;
+                                        y = E.Binary { f = E.Minus; x = ap; y = ab; _ }; _ }; _ }
+              when same aa a && same bb b && same bp b_prime
+                   && same ba b && same ab a && same ap a_prime
+                   && low_zero_bits u + low_zero_bits v >= width ->
+                Some (E.binary E.Mul a b)
+            | _ -> None
+          in
+          match direct with
+          | Some candidate -> [ candidate ]
+          | None ->
+          let factors = function
+            | E.Binary { f = E.Mul; x; y; _ } -> Some (x, y)
+            | _ -> None
+          and xor_parts = function
+            | E.Binary { f = E.Xor; x; y; _ } -> [ x, y; y, x ]
+            | _ -> []
+          and correction base prime = function
+            | E.Binary { f = E.Mul; x; y; _ } ->
+                (same x base
+                 && match y with E.Binary { f = E.Minus; x; y; _ } ->
+                      same x prime && same y base | _ -> false)
+                || (same y base
+                    && match x with E.Binary { f = E.Minus; x; y; _ } ->
+                         same x prime && same y base | _ -> false)
+            | _ -> false
+          in
+          match factors x, y with
+          | Some (a_prime, b_prime), E.Binary { f = E.Plus; x = first; y = second; _ } ->
+              xor_parts a_prime
+              |> List.concat_map (fun (u, a) ->
+                     xor_parts b_prime
+                     |> List.filter_map (fun (v, b) ->
+                            if low_zero_bits u + low_zero_bits v >= width
+                               && ((correction a b_prime first
+                                    && correction b a_prime second)
+                                   || (correction a b_prime second
+                                       && correction b a_prime first))
+                            then Some (E.binary E.Mul a b) else None))
+          | _ -> []
+      in
+      let parity_xor () =
+        if f <> E.Minus then []
+        else
+          let low_bit source = function
+            | E.Unary { f = E.Uext _;
+                        x = E.Unary { f = E.Restrict { lo = 0; hi = 0 }; x; _ }; _ } ->
+                same x source
+            | E.Binary { f = E.And; x; y; _ } ->
+                (same x source && is_number Z.one y)
+                || (same y source && is_number Z.one x)
+            | _ -> false
+          in
+          let scaled_low source = match x with
+            | E.Binary { f = E.Mul; x = left; y = right; _ } ->
+                (is_number (Z.of_int 2) left && low_bit source right)
+                || (is_number (Z.of_int 2) right && low_bit source left)
+            | _ -> false
+          in
+          if scaled_low y then
+            [ E.binary E.Minus one (E.binary E.Xor y one) ] else []
       in
       let bitwise_concat_factoring () =
         if f <> E.Concat then []
@@ -1207,7 +1355,8 @@ let rec peepholes evaluate expression =
                 | _ -> [])
         | _ -> []
       in
-      folded @ bitwise_concat_factoring () @ limb_recombination ()
+      folded @ low_zero_product () @ xor_delta () @ bilinear_nilpotent ()
+      @ parity_xor () @ bitwise_concat_factoring () @ limb_recombination ()
       @ shifted_uext_packing () @ wrap_extend ()
       @ signed_division () @ ite_cancellation ()
       @ split_limb_equality () @ split_limb_comparison () @ associated_boolean_sum ()
@@ -1436,12 +1585,7 @@ let lowk_restrict_pushdown expression =
     | _ -> None
   in
   Option.bind (unpack expression) (fun (extension, hi, inner, bridges) ->
-      if hi = 0 then
-        Option.map (fun (candidate, pushed, equalities, inner) ->
-            candidate, pushed, bridges @ equalities, [], [], inner, true)
-          (bit0_restrict_pushdown expression)
-      else
-        let width = hi + 1 in
+      let width = hi + 1 in
         let mask = Z.pred (Z.shift_left Z.one width) in
         let zero = constant width Z.zero and fill = constant width mask in
         let is_zero = function E.Cst value -> Bitvector.is_zeros value | _ -> false

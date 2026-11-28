@@ -3498,3 +3498,40 @@ unknowns, errors, or timeouts. All 112 transformed rows strictly decrease,
 53/112 meet the reference, and transformed quality is `1.7315x`; all 8/8
 controls remain unchanged at `1.0000x`. These figures were computed in
 aggregate only, without inspecting any individual held-out case.
+
+## Round-83 overflow-ring and low-zero algebra
+
+Round 83 distinguishes clean ring expansion without improvement from actual
+polynomial overflow. Opaque Strategies A/B now run after overflow even under
+production e-graph extraction, with fallback limits aligned to 180,000
+operations, 4,096 monomials, and degree 16. The ring-NOT bridge accepts cost
+through 16,384 and DAG size through 4,096. Conservative trailing-zero analysis
+supports redundant low-slice multiplication removal, nilpotent products,
+XOR-delta recovery, and bilinear crossed-radix cancellation. Parity-XOR cleanup
+and the general O(1) low-slice proof decomposition now cover bit zero directly.
+`test/round83_test.ml`, the nonlinear factor-chain regression, and the complete
+warning-clean serial `make test` gate pass. The proof kernel is unchanged.
+
+Artifacts are `/tmp/r83-smoke/out.jsonl`, `/tmp/r83-v2-core64/out.jsonl`, and
+`/tmp/r83-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.8005x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 260/448 (58.0%) | 440 | 1.6730x |
+| mba-oses-inspired-v2 | 190/190 | 76/190 (40.0%) | 190 | 2.7497x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 270/514 (52.5%) | 506 | 1.9496x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 66/124 (53.2%) | 124 | 1.8998x |
+
+Core capabilities improves from 253/448 exact at `1.6842x` to 260/448 at
+`1.6730x`; carry-coded product projections reaches 21/21 exact and dyadic norm
+carry reaches 1/8. The parallel OSES score is 76/190 at `2.7497x`, while
+quadratic transvection readouts remains 22/39 exact. Aggregate-only validation
+improves from 65/124 to 66/124 and from `1.9125x` to `1.8998x`. No individual
+validation case was inspected.

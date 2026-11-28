@@ -380,6 +380,7 @@ let rec ring_polynomial_candidate ?(max_operations = 50_000)
   let operations = ref 0 in
   let add_term monomial coefficient polynomial =
     incr operations;
+    if !operations land 255 = 0 then check_timeout ();
     if !operations > max_operations || List.length monomial > max_degree then
       raise Ring_candidate_too_complex;
     let old = Option.value (RingPolynomial.find_opt monomial polynomial) ~default:Z.zero in
@@ -433,7 +434,7 @@ let rec ring_polynomial_candidate ?(max_operations = 50_000)
   in
   let direct = try
     let polynomial = parse expression in
-    if not !saw_ring then None
+    if not !saw_ring then `Expanded_no_gain
     else
       let positive = ref [] and negative = ref [] in
       let half = Z.shift_left Z.one (width - 1) in
@@ -466,13 +467,15 @@ let rec ring_polynomial_candidate ?(max_operations = 50_000)
         | None, Some value -> E.unary E.Minus value
         | Some positive, Some negative -> E.binary E.Minus positive negative
       in
-      if cost candidate < cost expression then Some candidate else None
-  with Ring_candidate_too_complex -> None
+      if cost candidate < cost expression then `Expanded_better candidate
+      else `Expanded_no_gain
+  with Ring_candidate_too_complex -> `Overflowed
   in
   match direct, opaque_node with
-  | Some _, _ | None, Some _ -> direct
-  | None, None
-    when not !c_egraph_extraction && cost expression >= 16
+  | `Expanded_better candidate, _ -> Some candidate
+  | `Expanded_no_gain, _ | `Overflowed, Some _ -> None
+  | `Overflowed, None
+    when cost expression >= 16
          && Greysynth_utils.Utils.dag_size_bounded ~limit:4096 expression <= 4096 ->
       let counts = Nodes.create 256 and expanded = Nodes.create 256 in
       let is_ring = function
@@ -520,18 +523,18 @@ let rec ring_polynomial_candidate ?(max_operations = 50_000)
       in
       let try_strategy predicate =
         if not (has_strategy predicate) then None
-        else ring_polynomial_candidate ~max_operations:(max 100_000 max_operations)
-          ~max_monomials:(max 2048 max_monomials) ~max_degree:(max 12 max_degree)
+        else ring_polynomial_candidate ~max_operations:(max 180_000 max_operations)
+          ~max_monomials:(max 4096 max_monomials) ~max_degree:(max 16 max_degree)
           ~opaque_node:(Some predicate) cost expression
       in
       (match try_strategy strategy_a with
       | Some _ as result -> result
       | None -> try_strategy strategy_b)
-  | _ -> direct
+  | _ -> None
 
 let ring_not_bridge_candidate cost expression =
-  if cost expression > 4096
-     || Greysynth_utils.Utils.dag_size_bounded ~limit:1024 expression > 1024
+  if cost expression > 16_384
+     || Greysynth_utils.Utils.dag_size_bounded ~limit:4096 expression > 4096
   then None
   else
     let memo = Nodes.create 128 and linear_mba_equalities = ref [] in
@@ -567,8 +570,8 @@ let ring_not_bridge_candidate cost expression =
     let substituted = rewrite expression in
     if !linear_mba_equalities = [] then None
     else
-      Option.bind (ring_polynomial_candidate ~max_operations:100_000
-        ~max_monomials:2048 ~max_degree:12 cost substituted) (fun candidate ->
+      Option.bind (ring_polynomial_candidate ~max_operations:180_000
+        ~max_monomials:4096 ~max_degree:16 cost substituted) (fun candidate ->
           if cost candidate < cost expression then
             Some (candidate, List.rev !linear_mba_equalities,
                   [ substituted, candidate ])
