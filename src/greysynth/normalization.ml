@@ -408,6 +408,14 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                    ~pass:"low-width-opaque" !result candidate) ->
               result := candidate
           | _ -> ());
+        if E.sizeof !result >= 2 && E.sizeof !result <= 8
+           && cost !result >= 12 && cost !result <= 256 then
+          (match probe_narrow_divrem cost !result with
+          | Some candidate
+            when try_smt (fun () -> Rewrite.accepts ~timeout:0.15
+                   ~pass:"narrow-divrem" !result candidate) ->
+              result := candidate
+          | _ -> ());
         if cost !result >= 5 && cost !result <= 64 then (
           let probes =
             [ probe_low_width_exact cost !result;

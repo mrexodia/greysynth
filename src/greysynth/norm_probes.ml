@@ -56,6 +56,8 @@ let bit0_restrict_homomorphism_candidate cost expression =
 
 let probe_low_width_opaque_hook : ((E.t -> int) -> E.t -> E.t option) ref =
   ref (fun _ _ -> None)
+let probe_narrow_divrem_hook : ((E.t -> int) -> E.t -> E.t option) ref =
+  ref (fun _ _ -> None)
 
 let local_candidates ~cost ~(constants : Sample_evaluator.t)
     ?(heavy_additive = true) ~ac expression =
@@ -118,6 +120,9 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
   Option.iter
     (fun candidate -> candidates := direct "low-width-opaque" candidate :: !candidates)
     (!probe_low_width_opaque_hook cost expression);
+  Option.iter
+    (fun candidate -> candidates := direct "narrow-divrem" candidate :: !candidates)
+    (!probe_narrow_divrem_hook cost expression);
   Option.iter
     (fun candidate -> candidates := direct "mask-lift" candidate :: !candidates)
     (mask_lift_candidate cost expression);
@@ -853,6 +858,40 @@ let probe_low_width_opaque cost expression =
     | _ -> None
 
 let () = probe_low_width_opaque_hook := probe_low_width_opaque
+
+let probe_narrow_divrem cost expression =
+  let width = E.sizeof expression in
+  if width < 2 || width > 8 || cost expression < 12 || cost expression > 256 then None
+  else
+    let atoms = Nodes.create 8 and saw_division = ref false in
+    let atom node = if E.sizeof node = width then Nodes.replace atoms node () in
+    let rec walk node =
+      if E.sizeof node <> width then ()
+      else match node with
+        | E.Cst _ -> ()
+        | E.Unary { f = (E.Not | E.Minus); x; _ } -> walk x
+        | E.Binary { f = (E.Udiv | E.Sdiv | E.Umod | E.Smod); x; y; _ } ->
+            saw_division := true; walk x; walk y
+        | E.Binary { f = (E.Plus | E.Minus | E.Mul | E.And | E.Or | E.Xor);
+                     x; y; _ } -> walk x; walk y
+        | E.Binary { f = (E.Lsl | E.Lsr | E.Asr); x; y = E.Cst _; _ } -> walk x
+        | _ -> atom node
+    in
+    walk expression;
+    match !saw_division, Nodes.to_seq atoms |> List.of_seq with
+    | true, [ (first, ()); (second, ()) ] ->
+        let proposals =
+          [ E.binary E.Sdiv first second; E.binary E.Sdiv second first;
+            E.binary E.Smod first second; E.binary E.Smod second first;
+            E.binary E.Udiv first second; E.binary E.Udiv second first;
+            E.binary E.Umod first second; E.binary E.Umod second first ]
+          |> List.filter (fun candidate -> cost candidate < cost expression)
+          |> List.sort (fun left right -> Int.compare (cost left) (cost right))
+        in
+        List.find_opt (Rewrite.samples_agree expression) proposals
+    | _ -> None
+
+let () = probe_narrow_divrem_hook := probe_narrow_divrem
 
 let probe_semantic_poly cost expression =
   if cost expression < 5 || E.sizeof expression > 64

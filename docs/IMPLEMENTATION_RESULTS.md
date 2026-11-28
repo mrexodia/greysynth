@@ -3400,3 +3400,36 @@ The OSES panel improves from 62/190 exact at `5.5343x` to 78/190 at
 transvection readouts from 14/39 to 21/39. Aggregate-only core validation
 improves from 61/124 at `2.5245x` to 65/124 at `1.9078x`. No individual
 validation case was inspected.
+
+## Round-80 typed compiler idioms
+
+Round 80 adds universal slice composition over nested restrictions, extensions,
+and concatenations; split-limb comparisons and signed-mask selection; two- and
+three-input carry/borrow reconstruction; sign-mask arithmetic shifts; guarded
+SWAR lane projection; signed division/remainder recovery; and a bounded
+narrow-width two-atom div/rem probe. All candidates remain untrusted and
+SMT-gated; `src/proof/rewrite_proof.ml` is unchanged. `test/round80_test.ml`
+covers all six identity groups, and the complete warning-clean serial
+`make test` gate passes.
+
+Artifacts are `/tmp/r80-smoke/out.jsonl`, `/tmp/r80-v2-typed64/out.jsonl`, and
+`/tmp/r80-v2-typed64-score.txt`. Independent replay establishes all 270 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke remains 62/62
+strict, 57/58 exact, at `0.8032x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-regression-v2 | 8/8 | 8/8 | 8 | 1.0000x |
+| mba-typed-boundaries-v2 | 200/200 | 95/200 (47.5%) | 176 | 1.5703x |
+
+| Typed split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 153/153 | 74/153 (48.4%) | 138 | 1.5810x |
+| regression | 8/8 | 8/8 | 8 | 1.0000x |
+| val | 47/47 | 21/47 (44.7%) | 38 | 1.5363x |
+
+The typed-boundaries panel improves from 67/200 exact at `1.9136x` to 95/200
+at `1.5703x`. Guarded-lane updates reaches 8/8 exact, cross-limb carry/borrow
+reaches 9/18, count/cast/sign-fill reaches 18/24, and comparison flag consumers
+reaches 2/24. Aggregate-only validation improves from 13/47 at `1.7832x` to
+21/47 at `1.5363x`. No individual validation case was inspected.

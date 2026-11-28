@@ -9,6 +9,23 @@ let rec peepholes evaluate expression =
   let zero = zeros width and one = integer width 1 in
   let fill = constant width (Z.pred (Z.shift_left Z.one width)) in
   let same = E.is_equal in
+  let sign_mask = function
+    | E.Unary { f = E.Sext extension;
+                x = E.Unary { f = E.Restrict { lo; hi }; x = source; _ }; _ }
+      when lo = hi && lo = E.sizeof source - 1
+           && extension = E.sizeof source - 1 -> Some source
+    | _ -> None
+  in
+  let rec same_low_slice bits wide narrow =
+    bits > 0 && E.sizeof narrow = bits
+    && (same narrow (E.restrict ~lo:0 ~hi:(bits - 1) wide)
+        || match wide with
+          | E.Unary { f = (E.Uext _ | E.Sext _); x = base; _ }
+            when E.sizeof base >= bits ->
+              (E.sizeof base = bits && same narrow base)
+              || same_low_slice bits base narrow
+          | _ -> false)
+  in
   match expression with
   | E.Binary { f = E.Minus; x = E.Unary { f = E.Minus; x = base; _ };
                y = one; _ }
@@ -75,6 +92,40 @@ let rec peepholes evaluate expression =
             else E.unary (E.Uext (width - E.sizeof base)) base
         | _ -> E.restrict ~lo:0 ~hi:(width - 1) amount
       in
+      let guarded_lane = function
+        | E.Binary { f = E.Concat; x = high;
+                     y = E.Binary { f = E.Concat; x = E.Cst guard; y = low; _ }; _ }
+          when Bitvector.size_of guard = 1 ->
+            Some (high, Bitvector.value_of guard, low)
+        | E.Binary { f = E.Concat; x = high;
+                     y = E.Unary { f = E.Uext 1; x = low; _ }; _ } ->
+            Some (high, Z.zero, low)
+        | _ -> None
+      in
+      let swar_guard = match f, x with
+        | E.Restrict { lo; hi },
+          E.Binary { f = operation; x = left; y = right; _ }
+          when operation = E.Plus || operation = E.Minus ->
+            (match guarded_lane left, guarded_lane right with
+            | Some (high_a, guard_a, low_a), Some (high_b, guard_b, low_b)
+              when E.sizeof low_a = E.sizeof low_b
+                   && ((operation = E.Plus && Z.equal guard_a Z.zero
+                        && Z.equal guard_b Z.zero)
+                       || (operation = E.Minus && Z.equal guard_a Z.one
+                           && Z.equal guard_b Z.zero)) ->
+                let k = E.sizeof low_a in
+                if hi < k then
+                  let lane = E.binary operation low_a low_b in
+                  [ if lo = 0 && hi = k - 1 then lane else E.restrict ~lo ~hi lane ]
+                else if lo >= k + 1 then
+                  let lane = E.binary operation high_a high_b in
+                  let lo = lo - k - 1 and hi = hi - k - 1 in
+                  [ if lo = 0 && hi = E.sizeof lane - 1 then lane
+                    else E.restrict ~lo ~hi lane ]
+                else []
+            | _ -> [])
+        | _ -> []
+      in
       let composed =
         match f, x with
         | E.Restrict { lo; hi },
@@ -103,12 +154,49 @@ let rec peepholes evaluate expression =
               if amount = 0 then value else E.unary (E.Uext amount) value
             in
             [ E.binary E.Ult (extend_to lo left) (extend_to lo right) ]
+        | E.Restrict { lo; hi },
+          E.Unary { f = E.Restrict { lo = inner_lo; _ }; x = base; _ } ->
+            [ E.restrict ~lo:(inner_lo + lo) ~hi:(inner_lo + hi) base ]
+        | E.Restrict { lo; hi }, E.Unary { f = E.Uext _; x = base; _ }
+          when lo >= E.sizeof base -> [ zeros (hi - lo + 1) ]
+        | E.Restrict { lo; hi }, E.Unary { f = E.Uext _; x = base; _ }
+          when hi < E.sizeof base ->
+            [ if lo = 0 && hi = E.sizeof base - 1 then base
+              else E.restrict ~lo ~hi base ]
+        | E.Restrict { lo; hi }, E.Unary { f = E.Sext _; x = base; _ }
+          when hi < E.sizeof base ->
+            [ if lo = 0 && hi = E.sizeof base - 1 then base
+              else E.restrict ~lo ~hi base ]
+        | E.Restrict { lo; hi }, E.Unary { f = E.Sext _; x = base; _ }
+          when lo >= E.sizeof base ->
+            let sign = E.restrict ~lo:(E.sizeof base - 1)
+                ~hi:(E.sizeof base - 1) base in
+            [ if hi = lo then sign else E.unary (E.Sext (hi - lo)) sign ]
+        | E.Restrict { lo; hi }, E.Binary { f = E.Concat; x = _; y = low; _ }
+          when hi < E.sizeof low ->
+            [ if lo = 0 && hi = E.sizeof low - 1 then low
+              else E.restrict ~lo ~hi low ]
+        | E.Restrict { lo; hi }, E.Binary { f = E.Concat; x = high; y = low; _ }
+          when lo >= E.sizeof low ->
+            let lo = lo - E.sizeof low and hi = hi - E.sizeof low in
+            [ if lo = 0 && hi = E.sizeof high - 1 then high
+              else E.restrict ~lo ~hi high ]
         | E.Restrict { lo = 0; hi }, base when hi = E.sizeof base - 1 ->
             [ base ]
         | E.Uext outer, E.Unary { f = E.Uext inner; x = base; _ } ->
             [ E.unary (E.Uext (outer + inner)) base ]
         | E.Sext outer, E.Unary { f = E.Sext inner; x = base; _ } ->
             [ E.unary (E.Sext (outer + inner)) base ]
+        | E.Sext extension,
+          E.Binary { f = E.Asr; x = base;
+                     y = E.Unary { f = E.Uext inner; x = amount; _ }; _ } ->
+            [ E.binary E.Asr (E.unary (E.Sext extension) base)
+                (E.unary (E.Uext (inner + extension)) amount) ]
+        | E.Sext extension,
+          E.Binary { f = E.Asr; x = base;
+                     y = E.Unary { f = E.Sext inner; x = amount; _ }; _ } ->
+            [ E.binary E.Asr (E.unary (E.Sext extension) base)
+                (E.unary (E.Sext (inner + extension)) amount) ]
         | E.Restrict { lo = 0; hi },
           E.Unary { f = (E.Uext _ | E.Sext _); x = base; _ }
           when hi < E.sizeof base ->
@@ -122,8 +210,9 @@ let rec peepholes evaluate expression =
         | _ -> []
       in
       match constant_value x with
-      | Some value -> composed @ (try [ E.constant (Term.Bv.unary f value) ] with _ -> [])
-      | None -> composed)
+      | Some value -> swar_guard @ composed
+                      @ (try [ E.constant (Term.Bv.unary f value) ] with _ -> [])
+      | None -> swar_guard @ composed)
   | E.Binary { f = E.Minus; x = E.Cst fill;
                y = E.Binary { f = E.Mul; x = E.Cst coefficient; y = body; _ }; _ }
   | E.Binary { f = E.Minus; x = E.Cst fill;
@@ -160,6 +249,103 @@ let rec peepholes evaluate expression =
         match constant_value x, constant_value y with
         | Some _, Some _ -> (try [ E.constant (evaluate expression 0) ] with _ -> [])
         | _ -> []
+      in
+      let limb_recombination () =
+        if f <> E.Concat then []
+        else
+          let low_part = y and high_part = x in
+          let k = E.sizeof low_part and high_width = E.sizeof high_part in
+          let high_slice = function
+            | E.Unary { f = E.Restrict { lo; hi }; x = wide; _ }
+              when lo = k && hi = E.sizeof wide - 1
+                   && E.sizeof wide = k + high_width -> Some wide
+            | _ -> None
+          and bit_extension target = function
+            | bit when target = 1 && E.sizeof bit = 1 -> Some bit
+            | E.Unary { f = E.Uext amount; x = bit; _ }
+              when E.sizeof bit = 1 && amount = target - 1 -> Some bit
+            | _ -> None
+          in
+          let rec plus_terms node = match node with
+            | E.Binary { f = E.Plus; x; y; _ } -> plus_terms x @ plus_terms y
+            | term -> [ term ]
+          in
+          let choose_add high_terms low_a low_b carry_in =
+            let highs = List.filter_map high_slice high_terms in
+            let has_flag = List.exists (fun term -> Option.is_some (bit_extension high_width term)) high_terms in
+            match highs with
+            | [ first; second ] when has_flag ->
+                let pair =
+                  if same_low_slice k first low_a && same_low_slice k second low_b
+                  then Some (first, second)
+                  else if same_low_slice k second low_a && same_low_slice k first low_b
+                  then Some (second, first) else None
+                in
+                (match pair with
+                | Some (wide_a, wide_b) ->
+                    let base = E.binary E.Plus wide_a wide_b in
+                    [ match carry_in with None -> base
+                      | Some bit -> E.binary E.Plus base
+                          (E.unary (E.Uext (k + high_width - 1)) bit) ]
+                | None -> [])
+            | _ -> []
+          in
+          let add = match low_part with
+            | E.Binary { f = E.Plus; x = low_a; y = low_b; _ } ->
+                choose_add (plus_terms high_part) low_a low_b None
+            | _ -> []
+          in
+          let add_with_carry =
+            let terms = plus_terms low_part in
+            let bits = List.filter_map (bit_extension k) terms
+            and lows = List.filter (fun term -> Option.is_none (bit_extension k term)) terms in
+            match lows, bits with
+            | [ low_a; low_b ], [ cin ] ->
+                choose_add (plus_terms high_part) low_a low_b (Some cin)
+            | _ -> []
+          in
+          let subtraction_parts target expression =
+            match expression with
+            | E.Binary { f = E.Minus;
+                         x = E.Binary { f = E.Minus; x = a; y = b; _ };
+                         y = flag; _ } when Option.is_some (bit_extension target flag) ->
+                Some (a, b, Option.get (bit_extension target flag))
+            | E.Binary { f = E.Minus;
+                         x = E.Binary { f = E.Minus; x = a; y = flag; _ };
+                         y = b; _ } when Option.is_some (bit_extension target flag) ->
+                Some (a, b, Option.get (bit_extension target flag))
+            | E.Binary { f = E.Minus; x = a;
+                         y = E.Binary { f = E.Plus; x = b; y = flag; _ }; _ }
+              when Option.is_some (bit_extension target flag) ->
+                Some (a, b, Option.get (bit_extension target flag))
+            | E.Binary { f = E.Minus; x = a;
+                         y = E.Binary { f = E.Plus; x = flag; y = b; _ }; _ }
+              when Option.is_some (bit_extension target flag) ->
+                Some (a, b, Option.get (bit_extension target flag))
+            | _ -> None
+          in
+          let sub = match low_part, subtraction_parts high_width high_part with
+            | E.Binary { f = E.Minus; x = low_a; y = low_b; _ },
+              Some (high_a, high_b, _) ->
+                (match high_slice high_a, high_slice high_b with
+                | Some wide_a, Some wide_b
+                  when same_low_slice k wide_a low_a && same_low_slice k wide_b low_b ->
+                    [ E.binary E.Minus wide_a wide_b ]
+                | _ -> [])
+            | _ -> []
+          in
+          let sub_with_borrow =
+            match subtraction_parts k low_part, subtraction_parts high_width high_part with
+            | Some (low_a, low_b, bin), Some (high_a, high_b, _) ->
+                (match high_slice high_a, high_slice high_b with
+                | Some wide_a, Some wide_b
+                  when same_low_slice k wide_a low_a && same_low_slice k wide_b low_b ->
+                    [ E.binary E.Minus (E.binary E.Minus wide_a wide_b)
+                        (E.unary (E.Uext (k + high_width - 1)) bin) ]
+                | _ -> [])
+            | _ -> []
+          in
+          add @ add_with_carry @ sub @ sub_with_borrow
       in
       let shifted_uext_packing () =
         if f <> E.Or && f <> E.Xor && f <> E.Plus then []
@@ -213,6 +399,52 @@ let rec peepholes evaluate expression =
                     else E.binary E.Lsl widened (integer width lo_min) ]
             | _ -> []
       in
+      let signed_division () =
+        let abs_form = function
+          | E.Binary { f = E.Minus;
+                       x = E.Binary { f = E.Xor; x; y; _ };
+                       y = mask; _ } ->
+              let source = if same x mask then Some y
+                else if same y mask then Some x else None in
+              (match sign_mask mask, source with
+              | Some base, Some source when same base source -> Some base
+              | _ -> None)
+          | _ -> None
+        in
+        let xor_other mask = function
+          | E.Binary { f = E.Xor; x; y; _ } when same x mask -> Some y
+          | E.Binary { f = E.Xor; x; y; _ } when same y mask -> Some x
+          | _ -> None
+        in
+        let quotient_mask a b = function
+          | E.Binary { f = E.Xor; x = mask_a; y = mask_b; _ } ->
+              (match sign_mask mask_a, sign_mask mask_b with
+              | Some aa, Some bb -> (same aa a && same bb b) || (same aa b && same bb a)
+              | _ -> false)
+          | E.Unary { f = E.Sext extension;
+                      x = E.Binary { f = E.Xor; x = bit_a; y = bit_b; _ }; _ }
+            when extension = E.sizeof a - 1 && E.sizeof a = E.sizeof b ->
+              let is_sign source = function
+                | E.Unary { f = E.Restrict { lo; hi }; x; _ } ->
+                    lo = hi && lo = E.sizeof source - 1 && same x source
+                | _ -> false
+              in
+              (is_sign a bit_a && is_sign b bit_b)
+              || (is_sign a bit_b && is_sign b bit_a)
+          | _ -> false
+        in
+        if f <> E.Minus then []
+        else match xor_other y x with
+          | Some (E.Binary { f = E.Udiv; x = abs_a; y = abs_b; _ }) ->
+              (match abs_form abs_a, abs_form abs_b with
+              | Some a, Some b when quotient_mask a b y -> [ E.binary E.Sdiv a b ]
+              | _ -> [])
+          | Some (E.Binary { f = E.Umod; x = abs_a; y = abs_b; _ }) ->
+              (match abs_form abs_a, abs_form abs_b, sign_mask y with
+              | Some a, Some b, Some aa when same a aa -> [ E.binary E.Smod a b ]
+              | _ -> [])
+          | _ -> []
+      in
       let ite_cancellation () =
         let xor_other mask = function
           | E.Binary { f = E.Xor; x; y; _ } when same x mask -> Some y
@@ -253,6 +485,55 @@ let rec peepholes evaluate expression =
                 | _ -> [])
             | _ -> [])
         | _ -> []
+      in
+      let split_limb_comparison () =
+        let high_slice = function
+          | E.Unary { f = E.Restrict { lo; hi }; x = base; _ }
+            when lo > 0 && hi = E.sizeof base - 1 -> Some (lo, base)
+          | _ -> None
+        in
+        let equality a b = function
+          | E.Binary { f = E.Eq; x; y; _ } ->
+              (same x a && same y b) || (same x b && same y a)
+          | _ -> false
+        in
+        let gated high_a high_b wide_a wide_b low_op k = function
+          | E.Binary { f = E.And; x; y; _ } ->
+              let check eq low =
+                equality high_a high_b eq
+                && (match low with
+                    | E.Binary { f = operation; x = low_a; y = low_b; _ }
+                      when operation = low_op
+                           || (low_op = E.Ugt && operation = E.Ult) ->
+                        (same_low_slice k wide_a low_a && same_low_slice k wide_b low_b)
+                        || (low_op = E.Ugt && same_low_slice k wide_a low_b
+                            && same_low_slice k wide_b low_a && operation = E.Ult)
+                    | _ -> false)
+              in
+              check x y || check y x
+          | _ -> false
+        in
+        let combine high gated_arm = match high with
+          | E.Binary { f = operation; x = high_a; y = high_b; _ } ->
+              (match high_slice high_a, high_slice high_b with
+              | Some (k, wide_a), Some (other_k, wide_b)
+                when k = other_k && E.sizeof wide_a = E.sizeof wide_b ->
+                  let operations = match operation with
+                    | E.Slt -> Some (E.Ult, E.Slt)
+                    | E.Ult -> Some (E.Ult, E.Ult)
+                    | E.Sgt -> Some (E.Ugt, E.Sgt)
+                    | E.Ugt -> Some (E.Ugt, E.Ugt)
+                    | _ -> None
+                  in
+                  (match operations with
+                  | Some (low_op, whole_op)
+                    when gated high_a high_b wide_a wide_b low_op k gated_arm ->
+                      [ E.binary whole_op wide_a wide_b ]
+                  | _ -> [])
+              | _ -> [])
+          | _ -> []
+        in
+        if f = E.Or then combine x y @ combine y x else []
       in
       let associated_boolean_sum () =
         let boolean_pair = function
@@ -435,6 +716,46 @@ let rec peepholes evaluate expression =
           when same left right
                && Bitvector.equal left_mask (Bitvector.lognot right_mask) -> [ left ]
         | _ -> []
+      in
+      let sign_mask_shift () =
+        let shifted mask = function
+          | E.Binary { f = E.Lsr;
+                       x = E.Binary { f = E.Xor; x; y; _ }; y = amount; _ } ->
+              (match sign_mask mask with
+              | Some source when (same x mask && same y source)
+                                  || (same y mask && same x source) ->
+                  [ E.binary E.Asr source amount ]
+              | _ -> [])
+          | _ -> []
+        in
+        if f = E.Xor then shifted x y @ shifted y x else []
+      in
+      let signed_mask_select () =
+        let masked = function
+          | E.Binary { f = E.And; x; y; _ } -> [ x, y; y, x ]
+          | _ -> []
+        in
+        let condition = function
+          | E.Unary { f = E.Sext _; x = cond; _ } when E.sizeof cond = 1 ->
+              (match cond with
+              | E.Unary { f = E.Not; x = base; _ } -> Some (base, false)
+              | _ -> Some (cond, true))
+          | _ -> None
+        in
+        if f <> E.Or && f <> E.Xor && f <> E.Plus then []
+        else
+          List.concat_map
+            (fun (left_mask, left) ->
+              List.filter_map
+                (fun (right_mask, right) ->
+                  match condition left_mask, condition right_mask with
+                  | Some (cond, true), Some (other, false) when same cond other ->
+                      Some (E.ite cond left right)
+                  | Some (cond, false), Some (other, true) when same cond other ->
+                      Some (E.ite cond right left)
+                  | _ -> None)
+                (masked y))
+            (masked x)
       in
       let branchless_select () =
         let signed_condition = function
@@ -633,9 +954,11 @@ let rec peepholes evaluate expression =
                 | _ -> [])
         | _ -> []
       in
-      folded @ shifted_uext_packing () @ ite_cancellation ()
-      @ associated_boolean_sum () @ mask_compositions () @ branchless_select ()
-      @ shift_mask () @ identities
+      folded @ limb_recombination () @ shifted_uext_packing ()
+      @ signed_division () @ ite_cancellation ()
+      @ split_limb_comparison () @ associated_boolean_sum ()
+      @ mask_compositions () @ sign_mask_shift ()
+      @ signed_mask_select () @ branchless_select () @ shift_mask () @ identities
   | E.Ite { c; t; e; _ } ->
       if same t e then [ t ]
       else
