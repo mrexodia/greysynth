@@ -467,13 +467,13 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  ~equalities:[] ~ring_equalities:[ !result, candidate ]
                  !result candidate -> result := candidate
         | _ -> ());
-        (match peepholes constants.eval !result with
-        | candidate :: _
-          when cost !result <= 512
-               && try_smt (fun () -> Rewrite.accepts ~timeout:0.15
-                      ~pass:"dag-peephole" !result candidate) ->
-            result := candidate
-        | _ -> ())
+        if cost !result <= 512 then
+          Option.iter (fun candidate -> result := candidate)
+            (List.find_opt
+               (fun candidate ->
+                 try_smt (fun () -> Rewrite.accepts ~timeout:0.15
+                   ~pass:"dag-peephole" !result candidate))
+               (peepholes constants.eval !result))
         with Timeout_exception -> soft_stopped := true);
         Nodes.add memo node !result;
         !result

@@ -3334,3 +3334,32 @@ The 660 uniform cases have 652 strict reductions; the 208 typed cases have 115.
 
 Validation metrics above are aggregate-only; no individual validation case was
 inspected. Family-level results are retained verbatim in `/tmp/r76-v2-score.txt`.
+
+## Round-78 compiler bitvector peepholes
+
+Round 78 adds bounded disjoint shifted-field packing, ITE cancellation and
+factoring, unsigned-borrow recovery, sign-fill shift commutation, funnel-shift
+rotation, and conditional single-wrap modulo. DAG peephole selection now checks
+secondary candidates rather than allowing a failing first candidate to shadow
+them. `test/round78_test.ml` covers all five identity groups, and the complete
+warning-clean `make test` gate passes.
+
+Artifacts are `/tmp/r78-smoke/out.jsonl`, `/tmp/r78-v2-typed64/out.jsonl`, and
+`/tmp/r78-v2-typed64-score.txt`. Independent certificate replay establishes all
+270 rows with zero refutations, unknowns, errors, or timeouts. Smoke is 62/62
+strict, 57/58 exact, at `0.8032x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-regression-v2 | 8/8 | 8/8 | 8 | 1.0000x |
+| mba-typed-boundaries-v2 | 200/200 | 67/200 (33.5%) | 149 | 1.9136x |
+
+| Typed split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 153/153 | 54/153 (35.3%) | 118 | 1.9555x |
+| regression | 8/8 | 8/8 | 8 | 1.0000x |
+| val | 47/47 | 13/47 (27.7%) | 31 | 1.7832x |
+
+The typed-boundaries panel improves from 36/200 exact at `2.0394x` to 67/200
+at `1.9136x`. Aggregate-only validation improves from 10/47 at `1.8531x` to
+13/47 at `1.7832x`. No individual validation case was inspected.
