@@ -63,6 +63,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
   let expression_cost = cost expression in
   let soft_stopped = ref false and smt_spent = ref 0.0
   and opaque_probe_calls = ref 0 and lowk_calls = ref 0
+  and partial_linear_calls = ref 0
   and bitwise_ac_calls = ref 0 and mask_bucket_calls = ref 0 in
   let probe_shell_memo = Nodes.create 128 in
   let rec contains_probe_shell node =
@@ -458,6 +459,36 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
           when Rewrite.accepts_compositional ~pass:"dag-poly-mod2w"
                  ~equalities ~poly_equalities !result candidate -> result := candidate
         | _ -> ());
+        if cost !result <= 512 then
+          Option.iter (fun candidate -> result := candidate)
+            (List.find_opt
+               (fun candidate ->
+                 try_smt (fun () -> Rewrite.accepts ~timeout:0.15
+                   ~pass:"dag-peephole-pre-ring" !result candidate))
+               (peepholes constants.eval !result));
+        (match !result with
+        | E.Binary { f = (E.Mul | E.Minus); _ } when cost !result <= 2048 ->
+            (match low_zero_algebra_candidate cost !result with
+            | Some (candidate, equalities, ring_equalities)
+              when try_smt (fun () -> Rewrite.accepts_compositional ~timeout:0.2
+                     ~allow_equal_cost:true ~pass:"dag-low-zero-algebra"
+                     ~equalities ~ring_equalities
+                     !result candidate) -> result := candidate
+            | _ -> ())
+        | _ -> ());
+        (match !result with
+        | E.Binary { f = (E.Plus | E.Minus); _ }
+          when cost !result >= 5 && cost !result <= 256
+               && !partial_linear_calls < 64 ->
+            (match partial_linear_sum_candidate cost !result with
+            | Some (candidate, ring_equalities, linear_mba_equalities) ->
+                incr partial_linear_calls;
+                if Rewrite.accepts_compositional ~pass:"dag-partial-linear-sum"
+                     ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                     !result candidate
+                then result := candidate
+            | None -> ())
+        | _ -> ());
         (match ring_not_bridge_candidate cost !result with
         | Some (candidate, linear_mba_equalities, ring_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-ring-not-mod2w"
@@ -479,8 +510,8 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         | _ -> ());
         let ring_candidate =
           if cost !result >= 256 then
-            ring_polynomial_candidate ~max_operations:100_000
-              ~max_monomials:2048 ~max_degree:12 cost !result
+            ring_polynomial_candidate ~max_operations:180_000
+              ~max_monomials:4096 ~max_degree:16 cost !result
           else ring_polynomial_candidate cost !result
         in
         (match ring_candidate with

@@ -3535,3 +3535,40 @@ carry reaches 1/8. The parallel OSES score is 76/190 at `2.7497x`, while
 quadratic transvection readouts remains 22/39 exact. Aggregate-only validation
 improves from 65/124 to 66/124 and from `1.9125x` to `1.8998x`. No individual
 validation case was inspected.
+
+## Round-84 DAG partial-linear and mask-bridge proofs
+
+Round 84 wires the zero-SMT partial-linear-sum pass into bottom-up DAG
+normalization before ring-NOT and polynomial collapse, capped at 64 calls for
+costs 5 through 256. Large DAG ring normalization now uses 180,000 operations,
+4,096 monomials, and degree 16. A compositional low-zero algebra producer
+introduces mask, split-word, and power-of-two bridges so low-slice products and
+bilinear nilpotent cancellation replay through small SMT and ring obligations;
+equal-cost local bridge steps are allowed when they expose a smaller parent.
+`test/round84_test.ml`, independent replay, the nonlinear factor-chain
+regression, and the complete warning-clean serial `make test` gate pass. The
+proof kernel is unchanged.
+
+Artifacts are `/tmp/r84-smoke/out.jsonl`, `/tmp/r84-v2-core64/out.jsonl`, and
+`/tmp/r84-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke remains 62/62
+strict, 57/58 exact, at `0.8032x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 264/448 (58.9%) | 440 | 1.5662x |
+| mba-oses-inspired-v2 | 190/190 | 78/190 (41.1%) | 190 | 2.6918x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 277/514 (53.9%) | 506 | 1.8459x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 65/124 (52.4%) | 124 | 1.8172x |
+
+Order-three dual readouts improves from 0/18 exact at `37.165x` to 6/18 at
+`7.058x`. Core capabilities improves from 260/448 at `1.6730x` to 264/448 at
+`1.5662x`; OSES improves from 76/190 to 78/190. Crossed-radix phase products
+remains 0/18, with quality improving from `24.247x` to `24.088x`.
+Aggregate-only validation is 65/124 at `1.8172x`; no individual validation case
+was inspected.

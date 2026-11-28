@@ -34,6 +34,171 @@ let rec low_zero_bits ?(depth = 6) expression =
             | None -> base))
     | _ -> 0
 
+let top_mask width bits =
+  constant width
+    (Z.logand
+       (Z.shift_left (Z.pred (Z.shift_left Z.one (width - bits))) bits)
+       (Z.pred (Z.shift_left Z.one width)))
+
+let rec low_zero_mask_proof ?(depth = 6) node bits =
+  let width = E.sizeof node in
+  if depth <= 0 || bits < 1 || bits >= width || low_zero_bits node < bits then None
+  else
+    let mask = top_mask width bits in
+    let masked value = E.binary E.And mask value in
+    let next value = low_zero_mask_proof ~depth:(depth - 1) value bits in
+    let finish edges value = Some (edges @ [ value, masked value ]) in
+    match node with
+    | E.Cst _ -> Some [ node, masked node ]
+    | E.Binary { f = E.Mul; x = E.Cst value; y; _ }
+      when (let value = Bitvector.value_of value in
+            Z.equal value Z.zero || Z.trailing_zeros value >= bits) ->
+        let value = Bitvector.value_of value in
+        if Z.equal value Z.zero then Some [ node, masked (zeros width) ]
+        else
+          let shift = Z.trailing_zeros value in
+          let shifted = E.binary E.Lsl y (constant width (Z.of_int shift)) in
+          let odd = Z.shift_right value shift in
+          let rebuilt = if Z.equal odd Z.one then shifted
+            else E.binary E.Mul (constant width odd) shifted in
+          Some [ node, masked rebuilt; masked rebuilt, masked node ]
+    | E.Binary { f = E.Mul; x; y = E.Cst value; _ }
+      when (let value = Bitvector.value_of value in
+            Z.equal value Z.zero || Z.trailing_zeros value >= bits) ->
+        let value = Bitvector.value_of value in
+        if Z.equal value Z.zero then Some [ node, masked (zeros width) ]
+        else
+          let shift = Z.trailing_zeros value in
+          let shifted = E.binary E.Lsl x (constant width (Z.of_int shift)) in
+          let odd = Z.shift_right value shift in
+          let rebuilt = if Z.equal odd Z.one then shifted
+            else E.binary E.Mul shifted (constant width odd) in
+          Some [ node, masked rebuilt; masked rebuilt, masked node ]
+    | E.Binary { f = E.Lsl; x; y = E.Cst amount; _ }
+      when bounded_count width amount >= bits ->
+        let count = bounded_count width amount in
+        let coefficient = constant width (Z.shift_left Z.one count) in
+        let rebuilt = E.binary E.Mul coefficient x in
+        Some [ node, masked rebuilt; masked rebuilt, masked node ]
+    | E.Unary { f = E.Minus; x; _ } ->
+        Option.bind (next x) (fun edges ->
+            finish edges (E.unary E.Minus (masked x)))
+    | E.Binary { f = E.Minus; x; y; _ } ->
+        let delta shared = function
+          | E.Binary { f = E.Xor; x = first; y = second; _ } ->
+              if E.is_equal first shared then Some second
+              else if E.is_equal second shared then Some first else None
+          | _ -> None
+        in
+        (match delta y x with
+        | Some u when low_zero_bits u >= bits ->
+            Option.bind (next u) (fun edges ->
+                let value = E.binary E.Minus (E.binary E.Xor (masked u) y) y in
+                let commuted = E.binary E.Minus (E.binary E.Xor y (masked u)) y in
+                Some (edges @ [ value, commuted; commuted, masked node ]))
+        | _ -> (match delta x y with
+            | Some u when low_zero_bits u >= bits ->
+                Option.bind (next u) (fun edges ->
+                    let value = E.binary E.Minus x (E.binary E.Xor (masked u) x) in
+                    let commuted = E.binary E.Minus x (E.binary E.Xor x (masked u)) in
+                    Some (edges @ [ value, commuted; commuted, masked node ]))
+            | _ ->
+                Option.bind (next x) (fun ex ->
+                    Option.bind (next y) (fun ey ->
+                        finish (ex @ ey) (E.binary E.Minus (masked x) (masked y))))))
+    | E.Binary { f = ((E.Plus | E.Xor | E.Or) as operation); x; y; _ } ->
+        Option.bind (next x) (fun ex ->
+            Option.bind (next y) (fun ey ->
+                finish (ex @ ey) (E.binary operation (masked x) (masked y))))
+    | E.Binary { f = E.And; x; y; _ } ->
+        if low_zero_bits x >= bits then
+          Option.bind (next x) (fun ex -> finish ex (E.binary E.And (masked x) y))
+        else Option.bind (next y) (fun ey -> finish ey (E.binary E.And x (masked y)))
+    | _ -> None
+
+let low_zero_algebra_candidate cost expression =
+  let width = E.sizeof expression and zero = zeros (E.sizeof expression) in
+  let truncated_product left right swapped = match left with
+    | E.Unary { f = E.Uext extension;
+                x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ }
+      when E.sizeof base = width && extension = width - hi - 1 && extension >= 1
+           && low_zero_bits right >= extension ->
+        Option.map
+          (fun edges ->
+            let masked = E.binary E.And (top_mask width extension) right in
+            let split = hi + 1 in
+            let high = E.unary (E.Uext split)
+                (E.restrict ~lo:split ~hi:(width - 1) base) in
+            let high_term = E.binary E.Mul (constant width (Z.shift_left Z.one split)) high in
+            let base_expanded = E.binary E.Plus left high_term in
+            let quotient = E.unary (E.Uext extension)
+                (E.restrict ~lo:extension ~hi:(width - 1) right) in
+            let right_factored = E.binary E.Mul
+                (constant width (Z.shift_left Z.one extension)) quotient in
+            let bridge_left = if swapped then E.binary E.Mul right_factored left
+              else E.binary E.Mul left right_factored in
+            let bridge_right = if swapped then E.binary E.Mul right_factored base_expanded
+              else E.binary E.Mul base_expanded right_factored in
+            E.binary E.Mul base right,
+            edges @ [ base, base_expanded; masked, right_factored ],
+            [ bridge_left, bridge_right ])
+          (low_zero_mask_proof right extension)
+    | _ -> None
+  in
+  let nilpotent left right =
+    let left_bits = low_zero_bits left and right_bits = low_zero_bits right in
+    if left_bits < 1 || right_bits < 1 || left_bits + right_bits < width then None
+    else
+      Option.bind (low_zero_mask_proof left left_bits) (fun left_edges ->
+          Option.map
+            (fun right_edges ->
+              let left_masked = E.binary E.And (top_mask width left_bits) left
+              and right_masked = E.binary E.And (top_mask width right_bits) right in
+              let zero_bridge = E.binary E.Mul zero (E.binary E.Plus left right) in
+              zero, left_edges @ right_edges
+                    @ [ E.binary E.Mul left_masked right_masked, zero_bridge ],
+              [ zero_bridge, zero ])
+            (low_zero_mask_proof right right_bits))
+  in
+  let bilinear () =
+    match expression with
+    | E.Binary { f = E.Minus;
+                 x = E.Binary { f = E.Mul;
+                                x = (E.Binary { f = E.Xor; x = u; y = a; _ } as ap);
+                                y = (E.Binary { f = E.Xor; x = v; y = b; _ } as bp); _ };
+                 y = E.Binary { f = E.Plus;
+                                x = E.Binary { f = E.Mul; x = aa;
+                                               y = E.Binary { f = E.Minus; x = bp2; y = bb; _ }; _ };
+                                y = E.Binary { f = E.Mul; x = ba;
+                                               y = E.Binary { f = E.Minus; x = ap2; y = ab; _ }; _ }; _ }; _ }
+      when E.is_equal aa a && E.is_equal bb b && E.is_equal bp2 bp
+           && E.is_equal ba b && E.is_equal ab a && E.is_equal ap2 ap ->
+        let da = E.binary E.Minus ap a and db = E.binary E.Minus bp b in
+        let ku = low_zero_bits u and kv = low_zero_bits v in
+        if ku < 1 || kv < 1 || ku + kv < width then None
+        else Option.bind (low_zero_mask_proof da ku) (fun ea ->
+            Option.map
+              (fun eb ->
+                let da_m = E.binary E.And (top_mask width ku) da
+                and db_m = E.binary E.And (top_mask width kv) db in
+                let ab = E.binary E.Mul a b in
+                let zero_bridge = E.binary E.Mul zero (E.binary E.Plus da db) in
+                ab, ea @ eb @ [ E.binary E.Mul da_m db_m, zero_bridge ],
+                [ expression, E.binary E.Plus ab (E.binary E.Mul da db);
+                  zero_bridge, zero; E.binary E.Plus ab zero, ab ])
+              (low_zero_mask_proof db kv))
+    | _ -> None
+  in
+  if cost expression > 2048 then None
+  else match expression with
+    | E.Binary { f = E.Mul; x; y; _ } ->
+        (match truncated_product x y false with
+        | Some _ as result -> result
+        | None -> (match truncated_product y x true with
+            | Some _ as result -> result | None -> nilpotent x y))
+    | E.Binary { f = E.Minus; _ } -> bilinear ()
+    | _ -> None
+
 let rec peepholes evaluate expression =
   let width = E.sizeof expression in
   let zero = zeros width and one = integer width 1 in
