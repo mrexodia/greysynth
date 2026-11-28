@@ -17,9 +17,9 @@ type local_candidate = {
 
 let lowk_restrict_homomorphism_candidate cost expression =
   match lowk_restrict_pushdown expression with
-  | Some (_baseline, pushed, equalities, inner, annihilated)
+  | Some (_baseline, pushed, equalities, push_linear, push_ring, inner, annihilated)
     when cost inner >= 3
-         && Greysynth_utils.Utils.dag_size_bounded ~limit:4096 inner <= 4096 ->
+         && Greysynth_utils.Utils.dag_size_bounded ~limit:8192 inner <= 8192 ->
       let options = ref [ pushed, `None ] in
       List.iter (fun candidate -> options := (candidate, `Linear) :: !options)
         (linear_candidates ~max_atoms:5 cost pushed);
@@ -40,9 +40,9 @@ let lowk_restrict_homomorphism_candidate cost expression =
       then
         let linear_mba_equalities, ring_equalities =
           match proof with
-          | `Linear -> [ pushed, minimized ], []
-          | `Ring -> [], [ pushed, minimized ]
-          | `None -> [], []
+          | `Linear -> (pushed, minimized) :: push_linear, push_ring
+          | `Ring -> push_linear, (pushed, minimized) :: push_ring
+          | `None -> push_linear, push_ring
         in
         Some (candidate, equalities, linear_mba_equalities, ring_equalities)
       else None
@@ -53,6 +53,9 @@ let bit0_restrict_homomorphism_candidate cost expression =
     (fun (candidate, equalities, linear_mba_equalities, _ring_equalities) ->
       candidate, equalities, linear_mba_equalities)
     (lowk_restrict_homomorphism_candidate cost expression)
+
+let probe_low_width_opaque_hook : ((E.t -> int) -> E.t -> E.t option) ref =
+  ref (fun _ _ -> None)
 
 let local_candidates ~cost ~(constants : Sample_evaluator.t)
     ?(heavy_additive = true) ~ac expression =
@@ -112,6 +115,9 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
           ring_equalities; poly_equalities = []; linear_mba_equalities = [];
           semilinear_mba_equalities = []; allow_equal_cost = false } :: !candidates)
     (complementary_slice_refine_candidate cost expression);
+  Option.iter
+    (fun candidate -> candidates := direct "low-width-opaque" candidate :: !candidates)
+    (!probe_low_width_opaque_hook cost expression);
   Option.iter
     (fun candidate -> candidates := direct "mask-lift" candidate :: !candidates)
     (mask_lift_candidate cost expression);
@@ -175,7 +181,10 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
       (reduce_univariate_null_polynomial cost expression);
     Option.iter
       (fun candidate -> candidates := ring "ring-polynomial" candidate :: !candidates)
-      (ring_polynomial_candidate cost expression));
+      (if cost expression >= 256 then
+         ring_polynomial_candidate ~max_operations:100_000
+           ~max_monomials:2048 ~max_degree:12 cost expression
+       else ring_polynomial_candidate cost expression));
   Option.iter
     (fun (candidate, ring_equalities, linear_mba_equalities) ->
       candidates :=
@@ -785,6 +794,65 @@ let probe_low_width_exact cost expression =
           |> List.sort (fun left right -> Int.compare (cost left) (cost right))
           |> List.find_opt (fun candidate -> Rewrite.samples_agree expression candidate)
         with _ -> None)
+
+let probe_low_width_opaque cost expression =
+  let width = E.sizeof expression in
+  if width < 2 || width > 8 || cost expression < 5 || cost expression > 256
+     || Greysynth_utils.Utils.dag_size_bounded ~limit:128 expression > 128
+  then None
+  else
+    let atoms = Nodes.create 8 in
+    let atom node = if E.sizeof node = width then Nodes.replace atoms node () in
+    let rec walk node =
+      if E.sizeof node <> width then ()
+      else match node with
+        | E.Cst _ -> ()
+        | E.Unary { f = (E.Not | E.Minus); x; _ } -> walk x
+        | E.Binary { f = (E.Plus | E.Minus | E.Mul | E.And | E.Or | E.Xor);
+                     x; y; _ } -> walk x; walk y
+        | E.Binary { f = (E.Lsl | E.Lsr | E.Asr); x; y = E.Cst _; _ } -> walk x
+        | _ -> atom node
+    in
+    walk expression;
+    match Nodes.to_seq atoms |> List.of_seq with
+    | [ opaque, () ] when not (E.is_equal expression opaque) ->
+        let variable = E.var "$greysynth.opaque.0" width "$greysynth.opaque.0" in
+        let rec map target replacement node =
+          if E.is_equal node target then replacement
+          else match node with
+            | E.Unary { f; x; _ } -> E.unary f (map target replacement x)
+            | E.Binary { f; x; y; _ } ->
+                E.binary f (map target replacement x) (map target replacement y)
+            | E.Ite { c; t; e; _ } ->
+                E.ite (map target replacement c) (map target replacement t)
+                  (map target replacement e)
+            | value -> value
+        in
+        let abstract = map opaque variable expression and count = 1 lsl width in
+        (try
+           let values = Array.init count Z.of_int in
+           let target = Array.map
+               (fun value -> probe_evaluate abstract [| variable |] [| value |]) values in
+           let extra =
+             [ E.binary E.And variable (constant width Z.one);
+               E.unary (E.Uext (width - 1)) (E.restrict ~lo:0 ~hi:0 variable) ]
+           in
+           match
+             Smir_interp.analytical_candidates ~width ~target ~expression:variable ~values
+             @ extra
+             |> List.filter (fun candidate ->
+                    Array.for_all2 Z.equal target
+                      (Array.map
+                         (fun value -> probe_evaluate candidate [| variable |] [| value |])
+                         values))
+             |> List.map (map variable opaque)
+             |> List.filter (fun candidate -> cost candidate < cost expression)
+             |> List.sort (fun left right -> Int.compare (cost left) (cost right))
+           with candidate :: _ -> Some candidate | [] -> None
+         with _ -> None)
+    | _ -> None
+
+let () = probe_low_width_opaque_hook := probe_low_width_opaque
 
 let probe_semantic_poly cost expression =
   if cost expression < 5 || E.sizeof expression > 64

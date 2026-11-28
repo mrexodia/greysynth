@@ -367,8 +367,10 @@ module RingPolynomial = Map.Make (RingMonomial)
 
 exception Ring_candidate_too_complex
 
-let ring_polynomial_candidate ?(max_operations = 50_000)
-    ?(max_monomials = 256) ?(max_degree = 8) cost expression =
+let rec ring_polynomial_candidate ?(max_operations = 50_000)
+    ?(max_monomials = 256) ?(max_degree = 8) ?(opaque_node = None)
+    cost expression =
+  let expression_root = expression in
   let width = E.sizeof expression in
   let modulus = Z.shift_left Z.one width in
   let normalize value =
@@ -412,7 +414,11 @@ let ring_polynomial_candidate ?(max_operations = 50_000)
     match Nodes.find_opt memo expression with
     | Some polynomial -> polynomial
     | None ->
-      let polynomial = match expression with
+      let polynomial =
+        if not (E.is_equal expression expression_root)
+           && (match opaque_node with Some predicate -> predicate expression | None -> false)
+        then add_term [ expression ] Z.one RingPolynomial.empty
+        else match expression with
     | E.Cst value ->
         add_term [] (Bitvector.value_of value) RingPolynomial.empty
     | E.Unary { f = E.Minus; x; _ } -> saw_ring := true; neg (parse x)
@@ -425,7 +431,7 @@ let ring_polynomial_candidate ?(max_operations = 50_000)
       Nodes.add memo expression polynomial;
       polynomial
   in
-  try
+  let direct = try
     let polynomial = parse expression in
     if not !saw_ring then None
     else
@@ -462,6 +468,66 @@ let ring_polynomial_candidate ?(max_operations = 50_000)
       in
       if cost candidate < cost expression then Some candidate else None
   with Ring_candidate_too_complex -> None
+  in
+  match direct, opaque_node with
+  | Some _, _ | None, Some _ -> direct
+  | None, None
+    when not !c_egraph_extraction && cost expression >= 16
+         && Greysynth_utils.Utils.dag_size_bounded ~limit:4096 expression <= 4096 ->
+      let counts = Nodes.create 256 and expanded = Nodes.create 256 in
+      let is_ring = function
+        | E.Unary { f = E.Minus; _ }
+        | E.Binary { f = (E.Plus | E.Minus | E.Mul); _ } -> true
+        | _ -> false
+      in
+      let children = function
+        | E.Unary { f = E.Minus; x; _ } -> [ x ]
+        | E.Binary { f = (E.Plus | E.Minus | E.Mul); x; y; _ } -> [ x; y ]
+        | _ -> []
+      in
+      let rec count node =
+        Nodes.replace counts node
+          (1 + Option.value (Nodes.find_opt counts node) ~default:0);
+        if not (Nodes.mem expanded node) then (
+          Nodes.add expanded node ();
+          List.iter count (children node))
+      in
+      count expression;
+      let count_of node = Option.value (Nodes.find_opt counts node) ~default:0 in
+      let maxima = Nodes.create 256 in
+      let rec max_descendant node =
+        match Nodes.find_opt maxima node with
+        | Some value -> value
+        | None ->
+            let value = List.fold_left
+                (fun maximum child ->
+                  let own = if is_ring child && cost child >= 3 then count_of child else 0 in
+                  max maximum (max own (max_descendant child)))
+                0 (children node)
+            in
+            Nodes.add maxima node value; value
+      in
+      let strategy_a node =
+        not (E.is_equal node expression) && cost node >= 3
+        && (match node with E.Binary { f = (E.Plus | E.Minus); _ } -> true | _ -> false)
+        && count_of node >= 2 && max_descendant node <= count_of node
+      and strategy_b node =
+        not (E.is_equal node expression) && is_ring node && cost node >= 3
+        && count_of node >= 3
+      in
+      let has_strategy predicate =
+        Nodes.fold (fun node _ found -> found || predicate node) counts false
+      in
+      let try_strategy predicate =
+        if not (has_strategy predicate) then None
+        else ring_polynomial_candidate ~max_operations:(max 100_000 max_operations)
+          ~max_monomials:(max 2048 max_monomials) ~max_degree:(max 12 max_degree)
+          ~opaque_node:(Some predicate) cost expression
+      in
+      (match try_strategy strategy_a with
+      | Some _ as result -> result
+      | None -> try_strategy strategy_b)
+  | _ -> direct
 
 let ring_not_bridge_candidate cost expression =
   if cost expression > 4096

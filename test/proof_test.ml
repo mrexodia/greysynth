@@ -138,6 +138,35 @@ let () =
   expect "unknown" limited;
   require (field "reason" limited = `String "ring_limit_exceeded")
     "ring degree limit was not reported explicitly";
+  (* Repeated compound terms may be abstracted only after concrete replay hits
+     its ring limits. Equality is accepted; abstract non-equality stays unknown. *)
+  let compound = E.binary E.Plus (E.binary E.Mul x y) (E.binary E.Xor x y) in
+  let rec power base degree =
+    if degree = 1 then base else E.binary E.Mul (power base (degree - 1)) base
+  in
+  let high_power = power compound 17 in
+  let abstract_left = E.binary E.Plus high_power high_power in
+  let abstract_right = E.binary E.Mul (c 8 2) high_power in
+  expect "proved_compositional"
+    (P.verify ~original:abstract_left ~candidate:abstract_right
+       (ring_certificate abstract_left abstract_right));
+  let perturbed = E.binary E.Plus abstract_right (c 8 1) in
+  let perturbed_report = P.verify ~original:abstract_left ~candidate:perturbed
+      (ring_certificate abstract_left perturbed) in
+  require (status perturbed_report <> "proved_compositional")
+    "abstract ring fallback accepted a perturbed polynomial";
+  let sat_perturbed, _, _ =
+    U.are_equivalent_seconds abstract_left perturbed (Some 2.) in
+  require (sat_perturbed = U.No) "Bitwuzla did not refute the perturbed polynomial";
+  let distinct = E.binary E.Plus (E.binary E.Mul x y) (E.binary E.Xor x z) in
+  let distinct_right = E.binary E.Mul (c 8 2) (power distinct 17) in
+  let distinct_report = P.verify ~original:abstract_left ~candidate:distinct_right
+      (ring_certificate abstract_left distinct_right) in
+  require (status distinct_report <> "proved_compositional")
+    "structurally distinct opaque terms were conflated";
+  let sat_distinct, _, _ =
+    U.are_equivalent_seconds abstract_left distinct_right (Some 2.) in
+  require (sat_distinct = U.No) "Bitwuzla did not separate distinct opaque terms";
   let falling variable degree =
     let result = ref variable in
     for offset = 1 to degree - 1 do

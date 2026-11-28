@@ -242,7 +242,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
           | E.Binary { f = E.And; y = E.Cst _; _ } -> true
           | _ -> false
         in
-        if not zero_smt && lowk_root && cost !result <= 8192 && !lowk_calls < 24 then
+        if not zero_smt && lowk_root && cost !result <= 16384 && !lowk_calls < 24 then
           (match lowk_restrict_homomorphism_candidate cost !result with
           | Some (candidate, equalities, linear_mba_equalities, ring_equalities) ->
               incr lowk_calls;
@@ -400,6 +400,14 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
               incr opaque_probe_calls;
               if accept_probe candidate then result := candidate
           | None -> ());
+        if E.sizeof !result >= 2 && E.sizeof !result <= 8
+           && cost !result >= 5 && cost !result <= 256 then (
+          match probe_low_width_opaque cost !result with
+          | Some candidate
+            when try_smt (fun () -> Rewrite.accepts ~timeout:0.15
+                   ~pass:"low-width-opaque" !result candidate) ->
+              result := candidate
+          | _ -> ());
         if cost !result >= 5 && cost !result <= 64 then (
           let probes =
             [ probe_low_width_exact cost !result;
@@ -461,7 +469,13 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                 then result := candidate
             | None -> ())
         | _ -> ());
-        (match ring_polynomial_candidate cost !result with
+        let ring_candidate =
+          if cost !result >= 256 then
+            ring_polynomial_candidate ~max_operations:100_000
+              ~max_monomials:2048 ~max_degree:12 cost !result
+          else ring_polynomial_candidate cost !result
+        in
+        (match ring_candidate with
         | Some candidate
           when Rewrite.accepts_compositional ~pass:"dag-ring-mod2w"
                  ~equalities:[] ~ring_equalities:[ !result, candidate ]

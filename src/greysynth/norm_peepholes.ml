@@ -254,6 +254,31 @@ let rec peepholes evaluate expression =
             | _ -> [])
         | _ -> []
       in
+      let associated_boolean_sum () =
+        let boolean_pair = function
+          | E.Binary { f = E.And; x; y; _ } -> Some (`And, x, y)
+          | E.Binary { f = E.Or; x; y; _ } -> Some (`Or, x, y)
+          | _ -> None
+        in
+        let same_pair a b x y =
+          (same a x && same b y) || (same a y && same b x)
+        in
+        let combine direct nested = match boolean_pair direct, nested with
+          | Some (kind, a, b), E.Binary { f = E.Plus; x; y; _ } ->
+              let paired = match boolean_pair y with
+                | Some (other, p, q) when kind <> other && same_pair a b p q ->
+                    Some x
+                | _ -> (match boolean_pair x with
+                    | Some (other, p, q)
+                      when kind <> other && same_pair a b p q -> Some y
+                    | _ -> None)
+              in
+              Option.to_list
+                (Option.map (fun z -> E.binary E.Plus z (E.binary E.Plus a b)) paired)
+          | _ -> []
+        in
+        if f = E.Plus then combine x y @ combine y x else []
+      in
       let merge_masked_addition () =
         let masked = function
           | E.Binary { f = E.And; x = base; y = E.Cst mask; _ }
@@ -609,7 +634,8 @@ let rec peepholes evaluate expression =
         | _ -> []
       in
       folded @ shifted_uext_packing () @ ite_cancellation ()
-      @ mask_compositions () @ branchless_select () @ shift_mask () @ identities
+      @ associated_boolean_sum () @ mask_compositions () @ branchless_select ()
+      @ shift_mask () @ identities
   | E.Ite { c; t; e; _ } ->
       if same t e then [ t ]
       else
@@ -835,7 +861,7 @@ let lowk_restrict_pushdown expression =
   Option.bind (unpack expression) (fun (extension, hi, inner, bridges) ->
       if hi = 0 then
         Option.map (fun (candidate, pushed, equalities, inner) ->
-            candidate, pushed, bridges @ equalities, inner, true)
+            candidate, pushed, bridges @ equalities, [], [], inner, true)
           (bit0_restrict_pushdown expression)
       else
         let width = hi + 1 in
@@ -867,56 +893,89 @@ let lowk_restrict_pushdown expression =
           if is_zero left then right else if is_zero right then left
           else if E.is_equal left right then zero else E.binary E.Xor left right
         in
-        let memo = Nodes.create 128 and equalities = ref [] and annihilated = ref false in
+        let memo = Nodes.create 128 and equalities = ref []
+        and linear_mba_equalities = ref [] and ring_equalities = ref []
+        and annihilated = ref false in
+        let smt left right =
+          if not (E.is_equal left right) then equalities := (left, right) :: !equalities
+        and linear left right =
+          if not (E.is_equal left right) then
+            linear_mba_equalities := (left, right) :: !linear_mba_equalities
+        and ring left right =
+          if not (E.is_equal left right) then
+            ring_equalities := (left, right) :: !ring_equalities
+        in
         let rec low node =
           match Nodes.find_opt memo node with
           | Some result -> result
           | None ->
               let lhs = E.restrict ~lo:0 ~hi node in
+              let restricted value = E.restrict ~lo:0 ~hi value in
               let constant_mod value = normalize (Bitvector.value_of value) in
               let divisible value = Z.equal (constant_mod value) Z.zero in
               let full value = Z.equal (constant_mod value) mask in
+              let algebraic operation simplify x y proof =
+                let rx = restricted x and ry = restricted y in
+                smt lhs (E.binary operation rx ry);
+                let lx = low x and ly = low y in
+                let raw = E.binary operation lx ly in
+                let result = simplify lx ly in
+                proof raw result;
+                result
+              in
+              let annihilate operation identity other proof result =
+                let bridge = E.binary operation identity (restricted other) in
+                smt lhs bridge; proof bridge result; annihilated := true; result
+              in
               let result =
                 match node with
-                | E.Cst value -> constant width (constant_mod value)
-                | E.Unary { f = E.Not; x; _ } -> E.unary E.Not (low x)
-                | E.Unary { f = E.Minus; x; _ } -> E.unary E.Minus (low x)
+                | E.Cst value ->
+                    let result = constant width (constant_mod value) in smt lhs result; result
+                | E.Unary { f = ((E.Not | E.Minus) as operation); x; _ } ->
+                    smt lhs (E.unary operation (restricted x));
+                    E.unary operation (low x)
                 | E.Unary { f = (E.Uext _ | E.Sext _); x; _ }
-                  when E.sizeof x >= width -> low x
+                  when E.sizeof x >= width -> smt lhs (restricted x); low x
                 | E.Unary { f = E.Restrict { lo = 0; hi = outer_hi }; x; _ }
-                  when outer_hi >= hi -> low x
-                | E.Binary { f = E.Plus; x; y; _ } -> simp_add (low x) (low y)
-                | E.Binary { f = E.Minus; x; y; _ } -> simp_sub (low x) (low y)
-                | E.Binary { f = E.Mul; x = E.Cst value; _ }
-                  when divisible value -> annihilated := true; zero
-                | E.Binary { f = E.Mul; y = E.Cst value; _ }
-                  when divisible value -> annihilated := true; zero
-                | E.Binary { f = E.Mul; x; y; _ } -> simp_mul (low x) (low y)
-                | E.Binary { f = E.And; x = E.Cst value; _ }
-                  when divisible value -> annihilated := true; zero
-                | E.Binary { f = E.And; y = E.Cst value; _ }
-                  when divisible value -> annihilated := true; zero
-                | E.Binary { f = E.And; x; y; _ } -> simp_and (low x) (low y)
-                | E.Binary { f = E.Or; x = E.Cst value; _ }
-                  when full value -> annihilated := true; fill
-                | E.Binary { f = E.Or; y = E.Cst value; _ }
-                  when full value -> annihilated := true; fill
-                | E.Binary { f = E.Or; x; y; _ } -> simp_or (low x) (low y)
-                | E.Binary { f = E.Xor; x; y; _ } -> simp_xor (low x) (low y)
+                  when outer_hi >= hi -> smt lhs (restricted x); low x
+                | E.Binary { f = E.Plus; x; y; _ } ->
+                    algebraic E.Plus simp_add x y ring
+                | E.Binary { f = E.Minus; x; y; _ } ->
+                    algebraic E.Minus simp_sub x y ring
+                | E.Binary { f = E.Mul; x = E.Cst value; y; _ }
+                  when divisible value -> annihilate E.Mul zero y ring zero
+                | E.Binary { f = E.Mul; x; y = E.Cst value; _ }
+                  when divisible value -> annihilate E.Mul zero x ring zero
+                | E.Binary { f = E.Mul; x; y; _ } ->
+                    algebraic E.Mul simp_mul x y ring
+                | E.Binary { f = E.And; x = E.Cst value; y; _ }
+                  when divisible value -> annihilate E.And zero y linear zero
+                | E.Binary { f = E.And; x; y = E.Cst value; _ }
+                  when divisible value -> annihilate E.And zero x linear zero
+                | E.Binary { f = E.And; x; y; _ } ->
+                    algebraic E.And simp_and x y linear
+                | E.Binary { f = E.Or; x = E.Cst value; y; _ }
+                  when full value -> annihilate E.Or fill y linear fill
+                | E.Binary { f = E.Or; x; y = E.Cst value; _ }
+                  when full value -> annihilate E.Or fill x linear fill
+                | E.Binary { f = E.Or; x; y; _ } ->
+                    algebraic E.Or simp_or x y linear
+                | E.Binary { f = E.Xor; x; y; _ } ->
+                    algebraic E.Xor simp_xor x y linear
                 | E.Binary { f = E.Lsl; x; y; _ } ->
                     (match constant_value y with
                     | Some count ->
                         let count = Bitvector.value_of count in
-                        if Z.sign count >= 0 && Z.geq count (Z.of_int width) then (
-                          annihilated := true; zero)
-                        else if Z.sign count >= 0 then
-                          E.binary E.Lsl (low x) (constant width count)
+                        if Z.sign count >= 0 && Z.geq count (Z.of_int width) then
+                          annihilate E.And zero x linear zero
+                        else if Z.sign count >= 0 then (
+                          let amount = constant width count in
+                          smt lhs (E.binary E.Lsl (restricted x) amount);
+                          E.binary E.Lsl (low x) amount)
                         else lhs
                     | None -> lhs)
                 | _ -> lhs
               in
-              if not (E.is_equal lhs result) then
-                equalities := (lhs, result) :: !equalities;
               Nodes.add memo node result;
               result
         in
@@ -926,6 +985,7 @@ let lowk_restrict_pushdown expression =
           | Some amount -> E.unary (E.Uext amount) pushed
         in
         Some (candidate, pushed, bridges @ List.rev !equalities,
+              List.rev !linear_mba_equalities, List.rev !ring_equalities,
               inner, !annihilated))
 
 let common_factor_pullout_candidate cost expression =

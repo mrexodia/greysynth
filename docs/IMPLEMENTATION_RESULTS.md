@@ -3363,3 +3363,40 @@ strict, 57/58 exact, at `0.8032x`.
 The typed-boundaries panel improves from 36/200 exact at `2.0394x` to 67/200
 at `1.9136x`. Aggregate-only validation improves from 10/47 at `1.8531x` to
 13/47 at `1.7832x`. No individual validation case was inspected.
+
+## Round-79 decomposed low-k and abstract ring replay
+
+Round 79 decomposes low-slice homomorphisms into constant-size shared-operand
+SMT obligations plus decidable ring/linear-MBA annihilator edges. Repeated ring
+subterms receive deterministic additive and frequency-frontier abstraction in
+both the producer and independent replay kernel. Replay first executes the
+unchanged concrete expansion and uses abstraction only after
+`Ring_limit_exceeded`; an abstract non-equality remains
+`Ring_limit_exceeded` and can never refute the concrete identity. Positive and
+negative Bitwuzla cross-tests cover acceptance, `+1` perturbation, and distinct
+opaque terms. A low-width exhaustive opaque-atom probe and the associated
+Boolean-sum peephole complete the round. `test/round79_test.ml` and the full
+warning-clean `make test` gate pass.
+
+Artifacts are `/tmp/r79-smoke/out.jsonl`, `/tmp/r79-v2-core64/out.jsonl`, and
+`/tmp/r79-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke remains 62/62
+strict, 57/58 exact, at `0.8032x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 252/448 (56.2%) | 440 | 1.6858x |
+| mba-oses-inspired-v2 | 190/190 | 78/190 (41.1%) | 190 | 2.6381x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 265/514 (51.6%) | 506 | 1.9308x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 65/124 (52.4%) | 124 | 1.9078x |
+
+The OSES panel improves from 62/190 exact at `5.5343x` to 78/190 at
+`2.6381x`; dependent-feedback inverse improves from 0/39 to 9/39 and quadratic
+transvection readouts from 14/39 to 21/39. Aggregate-only core validation
+improves from 61/124 at `2.5245x` to 65/124 at `1.9078x`. No individual
+validation case was inspected.

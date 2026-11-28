@@ -470,7 +470,7 @@ module Polynomial = Map.Make (Monomial)
 exception Ring_limit
 type ring_verdict = Ring_equal | Ring_not_equal | Ring_limit_exceeded
 
-let ring_equal g left right =
+let ring_equal_with_opaque ~is_opaque g left right =
   let width = (node g left).width in
   if width <> (node g right).width then Ring_not_equal
   else
@@ -520,7 +520,8 @@ let ring_equal g left right =
           let current = node g id in
           let opaque () = Polynomial.singleton [ id ] Z.one in
           let result =
-            match current.shape, current.expr with
+            if is_opaque id then opaque ()
+            else match current.shape, current.expr with
             | Value _, E.Cst value ->
                 add_term [] (Bitvector.value_of value) Polynomial.empty
             | Unary ("bvneg", [], x), _ -> neg (polynomial x)
@@ -536,6 +537,64 @@ let ring_equal g left right =
       if Polynomial.equal Z.equal (polynomial left) (polynomial right) then Ring_equal
       else Ring_not_equal
     with Ring_limit -> Ring_limit_exceeded
+
+let ring_equal g left right =
+  match ring_equal_with_opaque ~is_opaque:(fun _ -> false) g left right with
+  | (Ring_equal | Ring_not_equal) as verdict -> verdict
+  | Ring_limit_exceeded ->
+      let roots id = id = left || id = right in
+      let is_ring id = match (node g id).shape with
+        | Unary ("bvneg", [], _)
+        | Binary (("bvadd" | "bvsub" | "bvmul"), _, _) -> true
+        | _ -> false
+      in
+      let children id = match (node g id).shape with
+        | Unary ("bvneg", [], x) -> [ x ]
+        | Binary (("bvadd" | "bvsub" | "bvmul"), x, y) -> [ x; y ]
+        | _ -> []
+      in
+      let counts = Hashtbl.create 256 and expanded = Hashtbl.create 256 in
+      let rec count id =
+        Hashtbl.replace counts id
+          (1 + Option.value (Hashtbl.find_opt counts id) ~default:0);
+        if not (Hashtbl.mem expanded id) then (
+          Hashtbl.add expanded id ();
+          List.iter count (children id))
+      in
+      count left; count right;
+      let count_of id = Option.value (Hashtbl.find_opt counts id) ~default:0 in
+      let maxima = Hashtbl.create 256 in
+      let rec max_descendant id =
+        match Hashtbl.find_opt maxima id with
+        | Some value -> value
+        | None ->
+            let value = List.fold_left
+                (fun maximum child ->
+                  let own =
+                    if is_ring child && (node g child).cost >= 3 then count_of child else 0
+                  in
+                  max maximum (max own (max_descendant child)))
+                0 (children id)
+            in
+            Hashtbl.add maxima id value; value
+      in
+      let additive id = match (node g id).shape with
+        | Binary (("bvadd" | "bvsub"), _, _) -> true
+        | _ -> false
+      in
+      let strategy_a id =
+        not (roots id) && additive id && (node g id).cost >= 3
+        && count_of id >= 2 && max_descendant id <= count_of id
+      and strategy_b id =
+        not (roots id) && is_ring id && (node g id).cost >= 3 && count_of id >= 3
+      in
+      let abstract predicate = ring_equal_with_opaque ~is_opaque:predicate g left right in
+      (match abstract strategy_a with
+      | Ring_equal -> Ring_equal
+      | Ring_not_equal | Ring_limit_exceeded ->
+          (match abstract strategy_b with
+          | Ring_equal -> Ring_equal
+          | Ring_not_equal | Ring_limit_exceeded -> Ring_limit_exceeded))
 
 module PowerMonomial = struct
   type t = (int * int) list
