@@ -717,6 +717,91 @@ let partial_linear_sum_candidate cost expression =
           ring_equalities := linear_ring_edges @ !ring_equalities;
           Some (candidate, List.rev !ring_equalities, linear_equalities)
 
+let boolean_pair_sum_candidate cost expression =
+  let rec flatten sign node result =
+    if List.length result > 32 then result
+    else match node with
+      | E.Binary { f = E.Plus; x; y; _ } ->
+          flatten sign y (flatten sign x result)
+      | E.Binary { f = E.Minus; x; y; _ } ->
+          flatten (not sign) y (flatten sign x result)
+      | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) x result
+      | term -> (sign, term) :: result
+  in
+  let terms = flatten true expression [] |> List.rev |> Array.of_list in
+  if Array.length terms < 2 || Array.length terms > 32 then None
+  else
+    let bitwise = function
+      | E.Binary { f = ((E.And | E.Or | E.Xor) as operation); x; y; _ } ->
+          if E.compare x y <= 0 then Some (operation, x, y)
+          else Some (operation, y, x)
+      | _ -> None
+    in
+    let signed sign term = if sign then term else E.unary E.Minus term in
+    let identity sign1 op1 sign2 op2 =
+      let sign_of operation =
+        if op1 = operation then Some sign1
+        else if op2 = operation then Some sign2 else None
+      in
+      match sign_of E.And, sign_of E.Or, sign_of E.Xor with
+      | Some sa, Some so, _ when sa = so -> Some (sa, E.Plus)
+      | Some sa, Some so, _ when so && not sa -> Some (true, E.Xor)
+      | Some sa, Some so, _ when sa && not so -> Some (false, E.Xor)
+      | Some sa, _, Some sx when sa = sx -> Some (sa, E.Or)
+      | _, Some so, Some sx when so && not sx -> Some (true, E.And)
+      | _, Some so, Some sx when sx && not so -> Some (false, E.And)
+      | _ -> None
+    in
+    let used = Array.make (Array.length terms) false in
+    let grouped = ref [] and replaced = ref [] and linear_mba_equalities = ref [] in
+    for i = 0 to Array.length terms - 1 do
+      if not used.(i) then
+        match bitwise (snd terms.(i)) with
+        | None -> ()
+        | Some (op1, a1, b1) ->
+            let found = ref None in
+            let j = ref (i + 1) in
+            while !j < Array.length terms && Option.is_none !found do
+              if not used.(!j) then (
+                match bitwise (snd terms.(!j)) with
+                | Some (op2, a2, b2)
+                  when E.is_equal a1 a2 && E.is_equal b1 b2 ->
+                    Option.iter (fun replacement -> found := Some (!j, replacement))
+                      (identity (fst terms.(i)) op1 (fst terms.(!j)) op2)
+                | _ -> ());
+              incr j
+            done;
+            Option.iter
+              (fun (j, (sign_result, operation)) ->
+                used.(i) <- true; used.(j) <- true;
+                let left = E.binary E.Plus
+                    (signed (fst terms.(i)) (snd terms.(i)))
+                    (signed (fst terms.(j)) (snd terms.(j))) in
+                let body = E.binary operation a1 b1 in
+                let right = signed sign_result body in
+                grouped := left :: !grouped;
+                replaced := right :: !replaced;
+                linear_mba_equalities := (left, right) :: !linear_mba_equalities)
+              !found
+    done;
+    if !linear_mba_equalities = [] then None
+    else (
+      Array.iteri
+        (fun index (sign, term) ->
+          if not used.(index) then (
+            let term = signed sign term in
+            grouped := term :: !grouped; replaced := term :: !replaced))
+        terms;
+      let sum = function
+        | [] -> zeros (E.sizeof expression)
+        | head :: tail -> List.fold_left (E.binary E.Plus) head tail
+      in
+      let grouped_sum = sum (List.rev !grouped)
+      and candidate = sum (List.rev !replaced) in
+      if cost candidate >= cost expression then None
+      else Some (candidate, [ expression, grouped_sum ],
+                 List.rev !linear_mba_equalities))
+
 let mask_bucket_linear_sum_candidate cost expression =
   let root_ok = match expression with
     | E.Binary { f = (E.Plus | E.Minus); _ } -> true | _ -> false in

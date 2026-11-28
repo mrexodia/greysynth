@@ -489,6 +489,15 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                 then result := candidate
             | None -> ())
         | _ -> ());
+        (match !result with
+        | E.Binary { f = (E.Plus | E.Minus); _ } when cost !result <= 1024 ->
+            (match boolean_pair_sum_candidate cost !result with
+            | Some (candidate, ring_equalities, linear_mba_equalities)
+              when Rewrite.accepts_compositional ~pass:"dag-boolean-pair-sum"
+                     ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                     !result candidate -> result := candidate
+            | _ -> ())
+        | _ -> ());
         (match ring_not_bridge_candidate cost !result with
         | Some (candidate, linear_mba_equalities, ring_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-ring-not-mod2w"

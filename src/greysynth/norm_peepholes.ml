@@ -93,15 +93,23 @@ let rec low_zero_mask_proof ?(depth = 6) node bits =
         (match delta y x with
         | Some u when low_zero_bits u >= bits ->
             Option.bind (next u) (fun edges ->
-                let value = E.binary E.Minus (E.binary E.Xor (masked u) y) y in
-                let commuted = E.binary E.Minus (E.binary E.Xor y (masked u)) y in
-                Some (edges @ [ value, commuted; commuted, masked node ]))
+                let xor = match x with
+                  | E.Binary { f = E.Xor; x = first; _ } when E.is_equal first y ->
+                      E.binary E.Xor y (masked u)
+                  | _ -> E.binary E.Xor (masked u) y
+                in
+                let value = E.binary E.Minus xor y in
+                Some (edges @ [ value, masked value ]))
         | _ -> (match delta x y with
             | Some u when low_zero_bits u >= bits ->
                 Option.bind (next u) (fun edges ->
-                    let value = E.binary E.Minus x (E.binary E.Xor (masked u) x) in
-                    let commuted = E.binary E.Minus x (E.binary E.Xor x (masked u)) in
-                    Some (edges @ [ value, commuted; commuted, masked node ]))
+                    let xor = match y with
+                      | E.Binary { f = E.Xor; x = first; _ } when E.is_equal first x ->
+                          E.binary E.Xor x (masked u)
+                      | _ -> E.binary E.Xor (masked u) x
+                    in
+                    let value = E.binary E.Minus x xor in
+                    Some (edges @ [ value, masked value ]))
             | _ ->
                 Option.bind (next x) (fun ex ->
                     Option.bind (next y) (fun ey ->
@@ -139,7 +147,8 @@ let low_zero_algebra_candidate cost expression =
               else E.binary E.Mul left right_factored in
             let bridge_right = if swapped then E.binary E.Mul right_factored base_expanded
               else E.binary E.Mul base_expanded right_factored in
-            E.binary E.Mul base right,
+            (if swapped then E.binary E.Mul right base
+             else E.binary E.Mul base right),
             edges @ [ base, base_expanded; masked, right_factored ],
             [ bridge_left, bridge_right ])
           (low_zero_mask_proof right extension)
@@ -161,32 +170,81 @@ let low_zero_algebra_candidate cost expression =
             (low_zero_mask_proof right right_bits))
   in
   let bilinear () =
+    let xor_parts = function
+      | E.Binary { f = E.Xor; x; y; _ } as prime ->
+          [ prime, x, y; prime, y, x ]
+      | _ -> []
+    and base_matches expected = function
+      | value when E.is_equal value expected -> true
+      | E.Unary { f = E.Uext extension;
+                  x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ } ->
+          E.is_equal base expected && extension = width - hi - 1
+      | _ -> false
+    in
+    let correction factor_base prime delta_base = function
+      | E.Binary { f = E.Mul; x; y; _ } ->
+          let check factor delta =
+            base_matches factor_base factor
+            && match delta with
+              | E.Binary { f = E.Minus; x; y; _ } ->
+                  E.is_equal x prime && E.is_equal y delta_base
+              | _ -> false
+          in check x y || check y x
+      | _ -> false
+    in
+    let correction_proof base delta term =
+      let direct = E.binary E.Mul base delta in
+      if E.is_equal term direct || E.is_equal term (E.binary E.Mul delta base)
+      then Some (term, [], [])
+      else match term with
+        | E.Binary { f = E.Mul; x; y; _ } ->
+            (match truncated_product x y false with
+            | Some (candidate, edges, rings) -> Some (candidate, edges, rings)
+            | None -> (match truncated_product y x true with
+                | Some (candidate, edges, rings) -> Some (candidate, edges, rings)
+                | None -> None))
+        | _ -> None
+    in
+    let prove top_product ap u a bp v b term_a term_b swapped =
+      let da = E.binary E.Minus ap a and db = E.binary E.Minus bp b in
+      let ku = low_zero_bits u and kv = low_zero_bits v in
+      if ku < 1 || kv < 1 || ku + kv < width then None
+      else Option.bind (correction_proof a db term_a) (fun (norm_a, edges_a, rings_a) ->
+          Option.bind (correction_proof b da term_b) (fun (norm_b, edges_b, rings_b) ->
+          Option.bind (low_zero_mask_proof da ku) (fun ea ->
+          Option.map
+            (fun eb ->
+              let da_m = E.binary E.And (top_mask width ku) da
+              and db_m = E.binary E.And (top_mask width kv) db in
+              let ab = E.binary E.Mul a b in
+              let zero_bridge = E.binary E.Mul zero (E.binary E.Plus da db) in
+              let grouped = if swapped then E.binary E.Plus norm_b norm_a
+                else E.binary E.Plus norm_a norm_b in
+              let normalized = E.binary E.Minus top_product grouped in
+              ab, edges_a @ edges_b @ ea @ eb
+                    @ [ E.binary E.Mul da_m db_m, zero_bridge ],
+              rings_a @ rings_b
+              @ [ normalized, E.binary E.Plus ab (E.binary E.Mul da db);
+                  zero_bridge, zero; E.binary E.Plus ab zero, ab ])
+            (low_zero_mask_proof db kv))))
+    in
     match expression with
     | E.Binary { f = E.Minus;
-                 x = E.Binary { f = E.Mul;
-                                x = (E.Binary { f = E.Xor; x = u; y = a; _ } as ap);
-                                y = (E.Binary { f = E.Xor; x = v; y = b; _ } as bp); _ };
-                 y = E.Binary { f = E.Plus;
-                                x = E.Binary { f = E.Mul; x = aa;
-                                               y = E.Binary { f = E.Minus; x = bp2; y = bb; _ }; _ };
-                                y = E.Binary { f = E.Mul; x = ba;
-                                               y = E.Binary { f = E.Minus; x = ap2; y = ab; _ }; _ }; _ }; _ }
-      when E.is_equal aa a && E.is_equal bb b && E.is_equal bp2 bp
-           && E.is_equal ba b && E.is_equal ab a && E.is_equal ap2 ap ->
-        let da = E.binary E.Minus ap a and db = E.binary E.Minus bp b in
-        let ku = low_zero_bits u and kv = low_zero_bits v in
-        if ku < 1 || kv < 1 || ku + kv < width then None
-        else Option.bind (low_zero_mask_proof da ku) (fun ea ->
-            Option.map
-              (fun eb ->
-                let da_m = E.binary E.And (top_mask width ku) da
-                and db_m = E.binary E.And (top_mask width kv) db in
-                let ab = E.binary E.Mul a b in
-                let zero_bridge = E.binary E.Mul zero (E.binary E.Plus da db) in
-                ab, ea @ eb @ [ E.binary E.Mul da_m db_m, zero_bridge ],
-                [ expression, E.binary E.Plus ab (E.binary E.Mul da db);
-                  zero_bridge, zero; E.binary E.Plus ab zero, ab ])
-              (low_zero_mask_proof db kv))
+                 x = (E.Binary { f = E.Mul; x = left; y = right; _ } as top_product);
+                 y = E.Binary { f = E.Plus; x = first; y = second; _ }; _ } ->
+        let products = [ left, right; right, left ] in
+        products
+        |> List.concat_map (fun (ap, bp) ->
+               xor_parts ap
+               |> List.concat_map (fun (ap, u, a) ->
+                      xor_parts bp
+                      |> List.filter_map (fun (bp, v, b) ->
+                             if correction a bp b first && correction b ap a second
+                             then prove top_product ap u a bp v b first second false
+                             else if correction a bp b second && correction b ap a first
+                             then prove top_product ap u a bp v b second first true
+                             else None)))
+        |> List.find_opt (fun _ -> true)
     | _ -> None
   in
   if cost expression > 2048 then None

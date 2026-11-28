@@ -3572,3 +3572,40 @@ Order-three dual readouts improves from 0/18 exact at `37.165x` to 6/18 at
 remains 0/18, with quality improving from `24.247x` to `24.088x`.
 Aggregate-only validation is 65/124 at `1.8172x`; no individual validation case
 was inspected.
+
+## Round-85 commuted mask bridges and Boolean-pair sums
+
+Round 85 repairs XOR-delta mask bridges so each obligation preserves the exact
+XOR operand order and masks the rebuilt value, and generalizes bilinear
+crossed-radix matching across XOR, multiplication, addition, and correction
+factor commutations. Truncated correction factors now receive their own
+compositional split-word and mask proofs before the final ring identity. A new
+zero-SMT Boolean-pair sum pass greedily combines up to 32 signed additive terms
+using one ring grouping edge and opaque-atom linear-MBA identities. The scan
+index advances unconditionally, including across used or nonmatching terms.
+`test/round85_test.ml`, independent replay, Round 25, and the complete
+warning-clean serial `make test` gate pass. The proof kernel is unchanged.
+
+Artifacts are `/tmp/r85-smoke/out.jsonl`, `/tmp/r85-v2-core64/out.jsonl`, and
+`/tmp/r85-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at the restored best `0.8005x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 262/448 (58.5%) | 440 | 1.5684x |
+| mba-oses-inspired-v2 | 190/190 | 73/190 (38.4%) | 190 | 2.7576x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 271/514 (52.7%) | 506 | 1.8648x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 64/124 (51.6%) | 124 | 1.8172x |
+
+The authoritative parallel run retains order-three dual readouts at 6/18 and
+crossed-radix phase products at 0/18; their quality is `7.082x` and `25.289x`,
+respectively. Core and OSES exact counts vary downward versus Round 84 under the
+same parallel budget, while all rows remain established and strict counts are
+unchanged. Aggregate-only validation is 64/124 at `1.8172x`; no individual
+validation case was inspected.
