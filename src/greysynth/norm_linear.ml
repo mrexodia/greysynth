@@ -526,24 +526,30 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
         Array.iteri (fun index value ->
             if value then target_mask := !target_mask lor (1 lsl index)) truth;
         List.iter (fun (s, p, q) ->
+          let gmask = Array.make 15 0 and hmask = Array.make 15 0 in
+          for bits = 1 to 14 do
+            for assignment = 0 to 7 do
+              let si = if assignment land (1 lsl s) <> 0 then 1 else 0
+              and pi = if assignment land (1 lsl p) <> 0 then 2 else 0
+              and qi = if assignment land (1 lsl q) <> 0 then 2 else 0 in
+              if bits land (1 lsl (si lor pi)) <> 0 then
+                gmask.(bits) <- gmask.(bits) lor (1 lsl assignment);
+              if bits land (1 lsl (si lor qi)) <> 0 then
+                hmask.(bits) <- hmask.(bits) lor (1 lsl assignment)
+            done
+          done;
           for gbits = 1 to 14 do
             for hbits = 1 to 14 do
-              let gm = ref 0 and hm = ref 0 in
-              for assignment = 0 to 7 do
-                let si = if assignment land (1 lsl s) <> 0 then 1 else 0
-                and pi = if assignment land (1 lsl p) <> 0 then 2 else 0
-                and qi = if assignment land (1 lsl q) <> 0 then 2 else 0 in
-                if gbits land (1 lsl (si lor pi)) <> 0 then gm := !gm lor (1 lsl assignment);
-                if hbits land (1 lsl (si lor qi)) <> 0 then hm := !hm lor (1 lsl assignment)
-              done;
-              let left = synth2 atoms.(s) atoms.(p) gbits
-              and right = synth2 atoms.(s) atoms.(q) hbits in
-              if !gm land !hm = !target_mask then
-                shannon := E.binary E.And left right :: !shannon;
-              if !gm lor !hm = !target_mask then
-                shannon := E.binary E.Or left right :: !shannon;
-              if !gm lxor !hm = !target_mask then
-                shannon := E.binary E.Xor left right :: !shannon
+              let gm = gmask.(gbits) and hm = hmask.(hbits) in
+              let use_and = gm land hm = !target_mask
+              and use_or = gm lor hm = !target_mask
+              and use_xor = gm lxor hm = !target_mask in
+              if use_and || use_or || use_xor then (
+                let left = synth2 atoms.(s) atoms.(p) gbits
+                and right = synth2 atoms.(s) atoms.(q) hbits in
+                if use_and then shannon := E.binary E.And left right :: !shannon;
+                if use_or then shannon := E.binary E.Or left right :: !shannon;
+                if use_xor then shannon := E.binary E.Xor left right :: !shannon)
             done
           done) [ 0,1,2; 1,0,2; 2,0,1 ]);
       if count = 4 && cost expression <= 128 then (

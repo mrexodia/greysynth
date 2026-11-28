@@ -2791,6 +2791,24 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-73B sprint: allocation-free factored3 masks
+
+Round 73B precomputes the 15-entry truth masks for each side of the three-variable
+factored Boolean search and constructs AST candidates only after an AND/OR/XOR
+mask match. This removes thousands of transient allocations per truth table.
+
+Artifacts are `/tmp/r73b-smoke/out.jsonl` and
+`/tmp/r73b-leeky-dev64/out.jsonl`. All 946 rows establish with zero refutations,
+unknowns, errors, or timeouts.
+
+| Gate | Established | Exact <= GT | Quality before -> after | Strict decreases |
+|---|---:|---:|---:|---:|
+| Leeky dev (all rows) | 884/884 | 592* | 8.4523x -> 1.8326x | 877/884 |
+| Regression smoke | 62/62 | 57** | 0.7846x -> 0.8032x | 62/62 |
+
+`*` Includes controls. `**` Smoke exact counts cover 58 usable-GT rows. Round
+73B sets a new dev exact-count record while preserving the smoke sprint gate.
+
 ## Round-73 sprint: two's-complement peepholes
 
 Round 73 adds direct `~((-1)+x) -> -x`, `~(x-1) -> -x`, and
