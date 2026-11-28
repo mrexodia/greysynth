@@ -3433,3 +3433,35 @@ at `1.5703x`. Guarded-lane updates reaches 8/8 exact, cross-limb carry/borrow
 reaches 9/18, count/cast/sign-fill reaches 18/24, and comparison flag consumers
 reaches 2/24. Aggregate-only validation improves from 13/47 at `1.7832x` to
 21/47 at `1.5363x`. No individual validation case was inspected.
+
+## Round-81 typed slice, wrap, and barrel recovery
+
+Round 81 adds general adjacent-slice recombination for split equality and
+lexicographic comparisons, bitwise factoring over concatenated slices,
+signed/unsigned wrap-and-extend recovery, variable-driven narrow div/rem
+probing, and half-swap/conditional barrel-shift reconstruction. Every candidate
+remains untrusted and SMT-gated; `src/proof/rewrite_proof.ml` is unchanged.
+`test/round81_test.ml` covers all five groups, and the complete warning-clean
+serial `make test` gate passes.
+
+Artifacts are `/tmp/r81-smoke/out.jsonl`, `/tmp/r81-v2-typed64/out.jsonl`, and
+`/tmp/r81-v2-typed64-score.txt`. Independent replay establishes all 270 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke remains 62/62
+strict, 57/58 exact, at `0.8032x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-regression-v2 | 8/8 | 8/8 | 8 | 1.0000x |
+| mba-typed-boundaries-v2 | 200/200 | 113/200 (56.5%) | 184 | 1.4402x |
+
+| Typed split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 153/153 | 87/153 (56.9%) | 141 | 1.4561x |
+| regression | 8/8 | 8/8 | 8 | 1.0000x |
+| val | 47/47 | 26/47 (55.3%) | 43 | 1.3896x |
+
+The typed-boundaries panel improves from 95/200 exact at `1.5703x` to 113/200
+at `1.4402x`. Comparison flag consumers improves from 2/24 to 12/24,
+mixed-sort arithmetic projection from 1/18 to 9/18, and cross-limb quality from
+`2.055x` to `1.957x`. Aggregate-only validation improves from 21/47 at
+`1.5363x` to 26/47 at `1.3896x`. No individual validation case was inspected.

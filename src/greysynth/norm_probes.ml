@@ -878,18 +878,49 @@ let probe_narrow_divrem cost expression =
         | _ -> atom node
     in
     walk expression;
-    match !saw_division, Nodes.to_seq atoms |> List.of_seq with
-    | true, [ (first, ()); (second, ()) ] ->
-        let proposals =
-          [ E.binary E.Sdiv first second; E.binary E.Sdiv second first;
-            E.binary E.Smod first second; E.binary E.Smod second first;
-            E.binary E.Udiv first second; E.binary E.Udiv second first;
-            E.binary E.Umod first second; E.binary E.Umod second first ]
-          |> List.filter (fun candidate -> cost candidate < cost expression)
-          |> List.sort (fun left right -> Int.compare (cost left) (cost right))
-        in
-        List.find_opt (Rewrite.samples_agree expression) proposals
-    | _ -> None
+    let operations first second =
+      [ E.binary E.Sdiv first second; E.binary E.Sdiv second first;
+        E.binary E.Smod first second; E.binary E.Smod second first;
+        E.binary E.Udiv first second; E.binary E.Udiv second first;
+        E.binary E.Umod first second; E.binary E.Umod second first ]
+    in
+    let choose proposals =
+      proposals
+      |> List.filter (fun candidate -> cost candidate < cost expression)
+      |> List.sort (fun left right -> Int.compare (cost left) (cost right))
+      |> List.find_opt (Rewrite.samples_agree expression)
+    in
+    let variable_candidates =
+      match Sample_evaluator.variables_of_expr expression with
+      | [ first_variable; second_variable ] ->
+          let first = Nodes.create 8 and second = Nodes.create 8 in
+          let rec collect node =
+            if E.sizeof node = width && cost node <= 4 then
+              match Sample_evaluator.variables_of_expr node with
+              | [ variable ] when variable = first_variable && Nodes.length first < 6 ->
+                  Nodes.replace first node ()
+              | [ variable ] when variable = second_variable && Nodes.length second < 6 ->
+                  Nodes.replace second node ()
+              | _ -> ();
+            match node with
+            | E.Unary { x; _ } -> collect x
+            | E.Binary { x; y; _ } -> collect x; collect y
+            | E.Ite { c; t; e; _ } -> collect c; collect t; collect e
+            | _ -> ()
+          in
+          collect expression;
+          let first = Nodes.to_seq_keys first |> List.of_seq
+          and second = Nodes.to_seq_keys second |> List.of_seq in
+          List.concat_map (fun a -> List.concat_map (operations a) second) first
+      | _ -> []
+    in
+    if not !saw_division then None
+    else match choose variable_candidates with
+      | Some _ as result -> result
+      | None ->
+          (match Nodes.to_seq atoms |> List.of_seq with
+          | [ (first, ()); (second, ()) ] -> choose (operations first second)
+          | _ -> None)
 
 let () = probe_narrow_divrem_hook := probe_narrow_divrem
 
