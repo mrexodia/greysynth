@@ -63,7 +63,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
   let expression_cost = cost expression in
   let soft_stopped = ref false and smt_spent = ref 0.0
   and opaque_probe_calls = ref 0 and lowk_calls = ref 0
-  and bitwise_ac_calls = ref 0 in
+  and bitwise_ac_calls = ref 0 and mask_bucket_calls = ref 0 in
   let probe_shell_memo = Nodes.create 128 in
   let rec contains_probe_shell node =
     match Nodes.find_opt probe_shell_memo node with
@@ -147,6 +147,20 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
       smt_spent := !smt_spent +. (Unix.gettimeofday () -. started);
       result
   in
+  let try_mask_bucket node =
+    match node with
+    | E.Binary { f = (E.Plus | E.Minus); _ }
+      when not (should_stop ()) && !mask_bucket_calls < 12
+           && cost node >= 24 && cost node <= 16_384 ->
+        incr mask_bucket_calls;
+        (match mask_bucket_linear_sum_candidate cost node with
+        | Some (candidate, ring_equalities, linear_mba_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-mask-bucket-linear"
+                 ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                 node candidate -> candidate
+        | _ -> node)
+    | _ -> node
+  in
   let rec visit node =
     match Nodes.find_opt memo node with
     | Some result -> result
@@ -170,12 +184,19 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
             try
               match node with
               | E.Unary { f = E.Not; x; _ } ->
-                  E.unary E.Not (semantic_child (visit x))
-              | E.Unary { f; x; _ } -> E.unary f (visit x)
+                  E.unary E.Not (semantic_child (try_mask_bucket (visit x)))
+              | E.Unary { f = E.Minus; x; _ } -> E.unary E.Minus (visit x)
+              | E.Unary { f; x; _ } -> E.unary f (try_mask_bucket (visit x))
               | E.Binary { f = (E.And | E.Or | E.Xor as f); x; y; _ } ->
-                  E.binary f (semantic_child (visit x)) (semantic_child (visit y))
-              | E.Binary { f; x; y; _ } -> E.binary f (visit x) (visit y)
-              | E.Ite { c; t; e; _ } -> E.ite (visit c) (visit t) (visit e)
+                  E.binary f (semantic_child (try_mask_bucket (visit x)))
+                    (semantic_child (try_mask_bucket (visit y)))
+              | E.Binary { f = (E.Plus | E.Minus as f); x; y; _ } ->
+                  E.binary f (visit x) (visit y)
+              | E.Binary { f; x; y; _ } ->
+                  E.binary f (try_mask_bucket (visit x)) (try_mask_bucket (visit y))
+              | E.Ite { c; t; e; _ } ->
+                  E.ite (try_mask_bucket (visit c))
+                    (try_mask_bucket (visit t)) (try_mask_bucket (visit e))
               | _ -> node
             with Timeout_exception -> soft_stopped := true; node
         in
@@ -280,13 +301,6 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
               |> List.find_opt (fun candidate ->
                      accept_linear (candidate, [], !result))
               |> Option.iter (fun candidate -> result := candidate)));
-        if not (should_stop ()) && cost !result >= 24 && cost !result <= 32_768 then
-          (match mask_bucket_linear_sum_candidate cost !result with
-          | Some (candidate, ring_equalities, linear_mba_equalities)
-            when Rewrite.accepts_compositional ~pass:"dag-mask-bucket-linear"
-                   ~equalities:[] ~ring_equalities ~linear_mba_equalities
-                   !result candidate -> result := candidate
-          | _ -> ());
         (match if cost !result >= 15
            then gf2_masked_xor_candidate_with_bridges cost !result else None with
         | Some (candidate, ring_equalities, linear_mba_equalities, rewritten_source)
@@ -456,7 +470,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         Nodes.add memo node !result;
         !result
   in
-  visit expression
+  try_mask_bucket (visit expression)
 
 let oracle_compatible expression =
   let width = E.sizeof expression in

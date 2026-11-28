@@ -720,7 +720,7 @@ let partial_linear_sum_candidate cost expression =
 let mask_bucket_linear_sum_candidate cost expression =
   let root_ok = match expression with
     | E.Binary { f = (E.Plus | E.Minus); _ } -> true | _ -> false in
-  if not root_ok || cost expression < 24 || cost expression > 32_768
+  if not root_ok || cost expression < 24 || cost expression > 16_384
      || Greysynth_utils.Utils.dag_size_bounded ~limit:2048 expression > 2048
   then None
   else
@@ -771,8 +771,16 @@ let mask_bucket_linear_sum_candidate cost expression =
     if useful = [] then None else
     let improved = ref false and rings = ref [] and linears = ref [] in
     let pairs = List.map (fun (_, values) ->
+      Config.check_timeout ();
       let original = sum values in
-      let proposals = linear_candidates_with_rings ~max_atoms:6 cost original
+      let proposals =
+        if cost original <= 512 then
+          linear_candidates_with_rings ~max_atoms:6 cost original
+        else
+          linear_candidates ~max_atoms:6 cost original
+          |> List.map (fun candidate -> candidate, [], original)
+      in
+      let proposals = proposals
         |> List.filter (fun (candidate, _, _) -> cost candidate < cost original
              && Rewrite.samples_agree original candidate)
         |> List.sort (fun (a,_,_) (b,_,_) -> Int.compare (cost a) (cost b)) in

@@ -2791,6 +2791,28 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-71 maximal-root mask buckets
+
+Round 71 limits mask-bucket linear partitioning to maximal additive roots,
+with at most 12 attempts per DAG pass and cost capped at 16,384. Internal
+additive prefixes are no longer repeatedly partitioned. Buckets above cost 512
+use the compatibility linear producer to avoid ring-expansion overhead.
+`test/round71_test.ml` passes.
+
+Artifacts are `/tmp/r71-smoke/out.jsonl`, `/tmp/r71-leeky-dev64/out.jsonl`, and
+`/tmp/r71-core/out.jsonl`. All 1,200 rows establish with zero refutations,
+unknowns, errors, or timeouts.
+
+| Gate | Established | Exact <= GT | Quality before -> after | Strict decreases |
+|---|---:|---:|---:|---:|
+| Leeky dev (all rows) | 884/884 | 578* | 8.4523x -> 1.8977x | 876/884 |
+| Refreshed core hard | 254/254 | 0 | 9.5594x -> 9.6826x | 254/254 |
+| Regression smoke | 62/62 | 57** | 0.7846x -> 0.8005x | 62/62 |
+
+`*` Includes controls. `**` Smoke exact counts cover 58 usable-GT rows. The
+smoke sprint gate passes; dev exactness rises, while the newly pruned core
+frontier remains entirely non-exact and slightly regresses in quality.
+
 ## Round-70B post-sprint prune sweep #5
 
 The unchanged `6892a5c9` build audited all 1,206 frontier rows and the held-out
