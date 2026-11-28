@@ -2791,6 +2791,23 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-70B post-sprint prune sweep #5
+
+The unchanged `6892a5c9` build audited all 1,206 frontier rows and the held-out
+balanced panel. All frontier rows establish with zero refutations; one L7
+contention timeout establishes in isolated replay. Retained artifacts are
+`/tmp/r70b-l5`, `l6`, `l7`, `l7-isolated`, `l8`, and `other`.
+
+After applying all 29 overlays, the rebuilt frontier contains 1,022 non-exact
+rows, zero untested rows, 254 core-hard rows, and 62 smoke rows. The corpus
+scoreboard is 54,094 proved, 0 refuted, and 51,626/52,647 exact-or-better
+(`98.061%`).
+
+Milestone-70 held-out evaluation was run exactly once and inspected only in
+aggregate: 120/120 established, 0 refutations/timeouts, 112/112 transformed
+strict reductions, 53/112 reference hits, transformed quality `1.6919x`, and
+8/8 controls unchanged at `1.0000x`. No individual held-out case was inspected.
+
 ## Round-70 sprint: guarded GF2 roots and cast prepass
 
 Round 70 prevents root GF2 probing from traversing roots above cost 65,536 or
