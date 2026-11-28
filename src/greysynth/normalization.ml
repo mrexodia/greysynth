@@ -234,7 +234,15 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
           when try_smt (fun () -> Rewrite.accepts ~timeout:0.15
                  ~pass:"dag-abstract-slice" !result candidate) -> result := candidate
         | _ -> ());
-        if not zero_smt && cost !result <= 256 && !lowk_calls < 6 then
+        let lowk_root = match !result with
+          | E.Unary { f = E.Restrict { lo = 0; _ }; _ }
+          | E.Unary { f = E.Uext _;
+                      x = E.Unary { f = E.Restrict { lo = 0; _ }; _ }; _ }
+          | E.Binary { f = E.And; x = E.Cst _; _ }
+          | E.Binary { f = E.And; y = E.Cst _; _ } -> true
+          | _ -> false
+        in
+        if not zero_smt && lowk_root && cost !result <= 8192 && !lowk_calls < 24 then
           (match lowk_restrict_homomorphism_candidate cost !result with
           | Some (candidate, equalities, linear_mba_equalities, ring_equalities) ->
               incr lowk_calls;

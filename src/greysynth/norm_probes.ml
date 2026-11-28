@@ -19,7 +19,7 @@ let lowk_restrict_homomorphism_candidate cost expression =
   match lowk_restrict_pushdown expression with
   | Some (_baseline, pushed, equalities, inner, annihilated)
     when cost inner >= 3
-         && Greysynth_utils.Utils.dag_size_bounded ~limit:1024 inner <= 1024 ->
+         && Greysynth_utils.Utils.dag_size_bounded ~limit:4096 inner <= 4096 ->
       let options = ref [ pushed, `None ] in
       List.iter (fun candidate -> options := (candidate, `Linear) :: !options)
         (linear_candidates ~max_atoms:5 cost pushed);
@@ -31,9 +31,9 @@ let lowk_restrict_homomorphism_candidate cost expression =
         |> List.hd
       in
       let candidate =
-        match expression with
-        | E.Unary { f = E.Uext amount; _ } -> E.unary (E.Uext amount) minimized
-        | _ -> minimized
+        if E.sizeof expression > E.sizeof minimized then
+          E.unary (E.Uext (E.sizeof expression - E.sizeof minimized)) minimized
+        else minimized
       in
       if cost candidate < cost expression
          && (annihilated || cost pushed < cost expression || proof <> `None)

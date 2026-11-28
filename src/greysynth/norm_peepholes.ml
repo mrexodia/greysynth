@@ -48,6 +48,10 @@ let rec peepholes evaluate expression =
       [ E.binary E.And (negate x) (negate y) ]
   | E.Unary { f = E.Not; x = E.Unary { f = E.Not; x; _ }; _ }
   | E.Unary { f = E.Minus; x = E.Unary { f = E.Minus; x; _ }; _ } -> [ x ]
+  | E.Binary { f = E.Plus; x = E.Unary { f = E.Minus; x = left; _ }; y = right; _ } ->
+      [ E.binary E.Minus right left ]
+  | E.Binary { f = E.Plus; x = left; y = E.Unary { f = E.Minus; x = right; _ }; _ } ->
+      [ E.binary E.Minus left right ]
   | E.Unary { f; x; _ } -> (
       let composed =
         match f, x with
@@ -654,6 +658,7 @@ let lowk_restrict_pushdown expression =
         let mask = Z.pred (Z.shift_left Z.one width) in
         let zero = constant width Z.zero and fill = constant width mask in
         let is_zero = function E.Cst value -> Bitvector.is_zeros value | _ -> false
+        and is_one = function E.Cst value -> Z.equal (Bitvector.value_of value) Z.one | _ -> false
         and is_fill = function E.Cst value -> Bitvector.is_fill value | _ -> false in
         let normalize value = Z.logand value mask in
         let simp_add left right =
@@ -664,6 +669,7 @@ let lowk_restrict_pushdown expression =
           else E.binary E.Minus left right
         and simp_mul left right =
           if is_zero left || is_zero right then zero
+          else if is_one left then right else if is_one right then left
           else E.binary E.Mul left right
         and simp_and left right =
           if is_zero left || is_zero right then zero

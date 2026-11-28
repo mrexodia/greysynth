@@ -464,8 +464,8 @@ let ring_polynomial_candidate ?(max_operations = 50_000)
   with Ring_candidate_too_complex -> None
 
 let ring_not_bridge_candidate cost expression =
-  if cost expression > 2048
-     || Greysynth_utils.Utils.dag_size_bounded ~limit:512 expression > 512
+  if cost expression > 4096
+     || Greysynth_utils.Utils.dag_size_bounded ~limit:1024 expression > 1024
   then None
   else
     let memo = Nodes.create 128 and linear_mba_equalities = ref [] in
@@ -479,12 +479,20 @@ let ring_not_bridge_candidate cost expression =
             | E.Binary { f = (E.Plus | E.Minus | E.Mul as operation); x; y; _ } ->
                 E.binary operation (rewrite x) (rewrite y)
             | E.Unary { f = E.Not; x; _ } as original ->
-                let replacement =
+                let bridge =
                   E.binary E.Minus (constant (E.sizeof original) (Z.neg Z.one)) x
                 in
-                linear_mba_equalities :=
-                  (original, replacement) :: !linear_mba_equalities;
-                replacement
+                linear_mba_equalities := (original, bridge) :: !linear_mba_equalities;
+                E.binary E.Minus (constant (E.sizeof original) (Z.neg Z.one))
+                  (rewrite x)
+            | (E.Binary { f = (E.And | E.Or | E.Xor as operation); x; y; _ }
+                as original) ->
+                if E.compare y x < 0 then (
+                  let canonical = E.binary operation y x in
+                  linear_mba_equalities :=
+                    (original, canonical) :: !linear_mba_equalities;
+                  canonical)
+                else original
             | value -> value
           in
           Nodes.add memo node result;
@@ -493,7 +501,8 @@ let ring_not_bridge_candidate cost expression =
     let substituted = rewrite expression in
     if !linear_mba_equalities = [] then None
     else
-      Option.bind (ring_polynomial_candidate ~max_monomials:1024 cost substituted) (fun candidate ->
+      Option.bind (ring_polynomial_candidate ~max_operations:100_000
+        ~max_monomials:2048 ~max_degree:12 cost substituted) (fun candidate ->
           if cost candidate < cost expression then
             Some (candidate, List.rev !linear_mba_equalities,
                   [ substituted, candidate ])

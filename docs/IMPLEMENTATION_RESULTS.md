@@ -2791,6 +2791,22 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-77 low-k and ring-NOT widening
+
+Round 77 adds unit multiplication folding inside low-k pushdown, arithmetic
+negative-sum peepholes, width-correct low-k re-extension, broader guarded low-k
+DAG eligibility, and wider ring-NOT polynomial cancellation with commutative
+bitwise bridges. `test/round77_test.ml` passes and the project builds
+warning-clean.
+
+Artifacts are `/tmp/r77-smoke/out.jsonl` and `/tmp/r77-v2-core64/out.jsonl`.
+All 722 rows establish with zero refutations, unknowns, errors, or timeouts.
+A follow-up audit fixed ring-NOT traversal so bitwise `And`/`Or`/`Xor` children
+remain opaque rather than recursively expanding `~b` into `-1-b`. The corrected
+smoke gate restores `target_3218 -> 5`, establishes 62/62 strict rows with
+57/58 exact and `0.8032x`, and passes the complete warning-clean `make test`.
+The earlier Leeky-v2 core artifact remains 336/660 exact at `2.2601x`.
+
 ## Round-72B soundness correction
 
 The two-variable exact solver is restricted to Boolean bases with zero at
