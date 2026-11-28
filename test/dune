@@ -448,3 +448,22 @@
  (libraries greysynth.core greysynth.utils greysynth.sample_evaluator
             binsec.smt binsec.sse.term yojson unix)
  (flags (:standard -open Binsec -open Libsse -open Libterm)))
+
+(test
+ (name round72_test)
+ (modules round72_test)
+ (libraries greysynth.core greysynth.utils greysynth.sample_evaluator
+            greysynth.string_to_sexpr binsec.smt binsec.sse.term yojson unix)
+ (flags (:standard -open Binsec -open Libsse -open Libterm))
+ (deps
+  ../datasets/hard_cases/all_non_exact/neureduce/neureduce__line_0000542.json
+  ../datasets/hard_cases/all_non_exact/mba_flatten/mba_flatten__line_0001059.json
+  ../datasets/hard_cases/all_non_exact/pldi_nonpoly/pldi_nonpoly__line_0000169.json
+  ../datasets/hard_cases/all_non_exact/mba_flatten/mba_flatten__line_0000744.json
+  ../datasets/hard_cases/all_non_exact/pldi_nonpoly/pldi_nonpoly__line_0000713.json)
+ (action (run %{test}
+  %{dep:../datasets/hard_cases/all_non_exact/neureduce/neureduce__line_0000542.json}
+  %{dep:../datasets/hard_cases/all_non_exact/mba_flatten/mba_flatten__line_0001059.json}
+  %{dep:../datasets/hard_cases/all_non_exact/pldi_nonpoly/pldi_nonpoly__line_0000169.json}
+  %{dep:../datasets/hard_cases/all_non_exact/mba_flatten/mba_flatten__line_0000744.json}
+  %{dep:../datasets/hard_cases/all_non_exact/pldi_nonpoly/pldi_nonpoly__line_0000713.json})))

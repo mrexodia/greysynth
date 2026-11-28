@@ -2791,6 +2791,27 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-72 sprint: compact small-variable Boolean bases
+
+Round 72 adds exact two-variable two-term coefficient solving with common-scalar
+factoring, plus Shannon XOR/OR MUX forms and exact 2+2 separable four-variable
+Boolean decomposition. `test/round72_test.ml` exercises the five staged
+small-variable frontier inputs.
+
+Artifacts are `/tmp/r72-smoke/out.jsonl`, `/tmp/r72-core/out.jsonl`, and
+`/tmp/r72-mpn/out.jsonl`. There are zero refutations; one core row timed out
+under contention.
+
+| Gate | Established | Exact <= GT | Quality before -> after | Strict decreases |
+|---|---:|---:|---:|---:|
+| Staged M/P/N suites | 122/122 | 47 | 1.1369x -> 1.0506x | 122/122 |
+| Refreshed core hard | 253/254 | 24 | 9.3689x -> 9.0244x | 253/254 |
+| Regression smoke | 62/62 | 55* | 0.7846x -> 0.9110x | 62/62 |
+
+`*` Smoke exact counts cover 58 usable-GT rows. The staged polynomial/flatten
+frontier improves substantially, while smoke quality regresses and one core
+contention timeout remains.
+
 ## Round-71 maximal-root mask buckets
 
 Round 71 limits mask-bucket linear partitioning to maximal additive roots,

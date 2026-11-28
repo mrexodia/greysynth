@@ -506,7 +506,31 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
               (E.binary E.And (demorgan_not pivot_atom) delta) s1 :: !shannon;
           if f0 land (15 lxor f1) = 0 then
             shannon := E.binary E.Or s0 (E.binary E.And pivot_atom s1) :: !shannon
-        done);
+        done;
+        let target_mask = ref 0 in
+        Array.iteri (fun index value ->
+            if value then target_mask := !target_mask lor (1 lsl index)) truth;
+        List.iter (fun (s, p, q) ->
+          for gbits = 1 to 14 do
+            for hbits = 1 to 14 do
+              let gm = ref 0 and hm = ref 0 in
+              for assignment = 0 to 7 do
+                let si = if assignment land (1 lsl s) <> 0 then 1 else 0
+                and pi = if assignment land (1 lsl p) <> 0 then 2 else 0
+                and qi = if assignment land (1 lsl q) <> 0 then 2 else 0 in
+                if gbits land (1 lsl (si lor pi)) <> 0 then gm := !gm lor (1 lsl assignment);
+                if hbits land (1 lsl (si lor qi)) <> 0 then hm := !hm lor (1 lsl assignment)
+              done;
+              let left = synth2 atoms.(s) atoms.(p) gbits
+              and right = synth2 atoms.(s) atoms.(q) hbits in
+              if !gm land !hm = !target_mask then
+                shannon := E.binary E.And left right :: !shannon;
+              if !gm lor !hm = !target_mask then
+                shannon := E.binary E.Or left right :: !shannon;
+              if !gm lxor !hm = !target_mask then
+                shannon := E.binary E.Xor left right :: !shannon
+            done
+          done) [ 0,1,2; 1,0,2; 2,0,1 ]);
       if count = 4 && cost expression <= 128 then (
         let synth2 u v bits =
           match bits with
@@ -807,7 +831,44 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
         let cand = normalize (Z.sub (Z.sub v11 v10) v01) in
         offer_linear_sum offset
           [ v10, atoms.(0); v01, atoms.(1);
-            cand, E.binary E.And atoms.(0) atoms.(1) ])
+            cand, E.binary E.And atoms.(0) atoms.(1) ];
+        let synth2 bits =
+          let u = atoms.(0) and v = atoms.(1) in
+          match bits with
+          | 0 -> zeros width | 15 -> constant width mask
+          | 10 -> u | 12 -> v | 5 -> demorgan_not u | 3 -> demorgan_not v
+          | 8 -> E.binary E.And u v | 14 -> E.binary E.Or u v
+          | 6 -> E.binary E.Xor u v | 9 -> demorgan_not (E.binary E.Xor u v)
+          | 2 -> E.binary E.And u (demorgan_not v)
+          | 4 -> E.binary E.And (demorgan_not u) v
+          | 11 -> E.binary E.Or u (demorgan_not v)
+          | 13 -> E.binary E.Or (demorgan_not u) v
+          | 7 -> demorgan_not (E.binary E.And u v)
+          | 1 -> demorgan_not (E.binary E.Or u v)
+          | _ -> zeros width
+        in
+        for b1 = 1 to 14 do
+          for b2 = b1 + 1 to 14 do
+            let c1 = ref None and c2 = ref None in
+            for i = 0 to 3 do
+              let p = b1 land (1 lsl i) <> 0
+              and q = b2 land (1 lsl i) <> 0 in
+              if p && not q then c1 := Some shifted.(i);
+              if q && not p then c2 := Some shifted.(i)
+            done;
+            (match !c1, !c2 with
+            | Some c1, Some c2 ->
+                let valid = ref true in
+                for i = 0 to 3 do
+                  let value = normalize
+                      (Z.add (if b1 land (1 lsl i) <> 0 then c1 else Z.zero)
+                         (if b2 land (1 lsl i) <> 0 then c2 else Z.zero)) in
+                  if not (Z.equal value shifted.(i)) then valid := false
+                done;
+                if !valid then offer_linear_sum offset [ c1, synth2 b1; c2, synth2 b2 ]
+            | _ -> ())
+          done
+        done)
     );
     if not !saw_nonlinear && count <= min 4 !c_normalization_max_atoms
        && Z.equal target.(0) Z.zero && List.length distinct = 4
