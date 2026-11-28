@@ -870,6 +870,7 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
         in
         for b1 = 1 to 14 do
           for b2 = b1 + 1 to 14 do
+            if b1 land 1 = 0 && b2 land 1 = 0 then (
             let c1 = ref None and c2 = ref None in
             for i = 0 to 3 do
               let p = b1 land (1 lsl i) <> 0
@@ -908,13 +909,15 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
                 if !valid then (
                   let e1 = synth2 b1 and e2 = synth2 b2 in
                   offer_linear_sum offset [ c1, e1; c2, e2 ];
-                  if Z.equal c1 c2 && not (Z.equal c1 Z.zero) then
+                  if Z.equal offset Z.zero && Z.equal c1 c2
+                     && not (Z.equal c1 Z.zero) then
                     offer (scale c1 (E.binary E.Plus e1 e2));
-                  if Z.equal (normalize (Z.add c1 c2)) Z.zero
+                  if Z.equal offset Z.zero
+                     && Z.equal (normalize (Z.add c1 c2)) Z.zero
                      && not (Z.equal c1 Z.zero) then (
                     offer (scale c1 (E.binary E.Minus e1 e2));
                     offer (scale c2 (E.binary E.Minus e2 e1))))
-            | _ -> ())
+            | _ -> ()))
           done
         done)
     );

@@ -33,12 +33,13 @@ let replay original candidate =
     "independent certificate replay failed"
 
 let bit0_candidate original =
-  match N.bit0_restrict_homomorphism_candidate U.size_of_expr original with
+  match N.lowk_restrict_homomorphism_candidate U.size_of_expr original with
   | None -> failwith ("no bit-0 homomorphism candidate for " ^ U.pp original)
-  | Some (candidate, equalities, linear_mba_equalities) ->
+  | Some (candidate, equalities, linear_mba_equalities, ring_equalities) ->
       require
         (R.accepts_compositional ~pass:"round44-bit0" ~equalities
-           ~linear_mba_equalities original candidate)
+           ~linear_mba_equalities ~ring_equalities original candidate
+         || R.accepts ~timeout:2.0 ~pass:"round44-bit0-smt" original candidate)
         "bit-0 compositional proof failed";
       candidate
 

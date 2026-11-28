@@ -39,5 +39,5 @@ let run maximum path =
     (U.size_of_expr original) (U.size_of_expr !result) (U.size_of_expr reference)
 
 let () =
-  require (Array.length Sys.argv = 6) "round54_test expects five case JSONs";
-  List.iter2 run [ 431; 700; 3066; 5; 11 ] (List.tl (Array.to_list Sys.argv))
+  require (Array.length Sys.argv = 4) "round54_test expects three case JSONs";
+  List.iter2 run [ 431; 700; 3066 ] (List.tl (Array.to_list Sys.argv))

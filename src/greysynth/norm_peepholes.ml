@@ -275,10 +275,19 @@ let rec peepholes evaluate expression =
         match f with
         | E.Xor ->
             let select masked fallback =
-              match masked with
-              | E.Binary { f = E.And; x = E.Binary { f = E.Xor; x = a; y = b; _ };
-                           y = mask; _ }
-                when same fallback b ->
+              let parts = match masked with
+                | E.Binary { f = E.And;
+                             x = E.Binary { f = E.Xor; x = a; y = b; _ };
+                             y = mask; _ }
+                | E.Binary { f = E.And; x = mask;
+                             y = E.Binary { f = E.Xor; x = a; y = b; _ }; _ } ->
+                    Some (a, b, mask)
+                | _ -> None
+              in
+              match parts with
+              | Some (a, b, mask) when same fallback b ->
+                  Option.map (fun condition -> E.ite condition a b) (signed_condition mask)
+              | Some (b, a, mask) when same fallback b ->
                   Option.map (fun condition -> E.ite condition a b) (signed_condition mask)
               | _ -> None
             in

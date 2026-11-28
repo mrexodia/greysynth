@@ -2791,6 +2791,21 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-72B soundness correction
+
+The two-variable exact solver is restricted to Boolean bases with zero at
+assignment `(0,0)` and only emits un-offset common-scalar forms when the outer
+offset is zero. This removes an invalid complemented-basis producer caught by
+Round-44 sampling. Branchless selector lifting now handles commuted AND/XOR
+operands. The full warning-clean `make test` gate passes.
+
+The corrected smoke gate establishes 62/62 strict rows with 57/58 exact and
+`0.8032x`, zero refutations. The refreshed core gate establishes 237/238 in
+parallel with one contention unknown. The previously staged 122-row M/P/N input
+used symlinks into the subsequently pruned frontier; after pruning, 58 links no
+longer resolve, while all 64 retained rows establish. The earlier complete
+122-row run remains the authoritative pre-prune measurement.
+
 ## Round-74 prune sweep #6 and held-out checkpoint
 
 The unchanged `a79118d7` build audited all 1,022 remaining frontier rows. All
