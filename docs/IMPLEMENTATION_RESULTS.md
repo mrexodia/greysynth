@@ -3284,3 +3284,37 @@ timeouts. Results:
 capabilities/frontier gains and smoke `<=0.79x` target are not met, while smoke
 sets a new exact-count record at 56/58. L5 regresses in aggregate and remains a
 priority follow-up.
+
+## Round-76 Leeky-v2 zero-tuning baseline
+
+The unchanged `5260bf84` build was evaluated on all 868 Leeky-v2 cases with the
+R18 configuration and independent proof replay. Artifacts:
+
+```text
+/tmp/r76-v2-core64/out.jsonl
+/tmp/r76-v2-typed64/out.jsonl
+/tmp/r76-v2-score.txt
+```
+
+All 868 cases establish with zero refutations, unknowns, errors, or timeouts.
+The 660 uniform cases have 652 strict reductions; the 208 typed cases have 115.
+
+| Panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| core/mba-core-capabilities-v2 | 448/448 | 251/448 (56.0%) | 440 | 1.7104x |
+| core/mba-oses-inspired-v2 | 190/190 | 62/190 (32.6%) | 190 | 5.5343x |
+| core/mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+| typed/mba-regression-v2 | 8/8 | 8/8 | 8 | 1.0000x |
+| typed/mba-typed-boundaries-v2 | 200/200 | 36/200 (18.0%) | 107 | 2.0394x |
+
+| Track / split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| core / dev | 514/514 | 252/514 (49.0%) | 507 | 2.4034x |
+| core / regression | 22/22 | 22/22 | 22 | 1.0000x |
+| core / val | 124/124 | 61/124 (49.2%) | 123 | 2.5245x |
+| typed / dev | 153/153 | 26/153 (17.0%) | 82 | 2.1003x |
+| typed / regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed / val | 47/47 | 10/47 (21.3%) | 25 | 1.8531x |
+
+Validation metrics above are aggregate-only; no individual validation case was
+inspected. Family-level results are retained verbatim in `/tmp/r76-v2-score.txt`.
