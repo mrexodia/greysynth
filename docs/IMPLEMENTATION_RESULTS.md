@@ -2791,6 +2791,26 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-72B sprint: exact two-term and factored Boolean search
+
+Round 72B extends the two-variable solver with subset-pair coefficient recovery
+and common-scalar sum/difference factoring, and adds exact bitmask-based
+three-variable factored Boolean candidates. `test/round72_test.ml` exercises the
+five staged frontier inputs.
+
+Artifacts are `/tmp/r72b-smoke/out.jsonl`, `/tmp/r72b-core/out.jsonl`, and
+`/tmp/r72b-mpn/out.jsonl`. All 438 rows establish with zero refutations,
+unknowns, errors, or timeouts.
+
+| Gate | Established | Exact <= GT | Quality before -> after | Strict decreases |
+|---|---:|---:|---:|---:|
+| Staged M/P/N suites | 122/122 | 57 | 1.1369x -> 1.0315x | 122/122 |
+| Refreshed core hard | 254/254 | 37 | 9.3689x -> 9.4918x | 254/254 |
+| Regression smoke | 62/62 | 56* | 0.7846x -> 0.8082x | 62/62 |
+
+`*` Smoke exact counts cover 58 usable-GT rows. The staged small-variable
+frontier improves, while smoke narrowly misses and core quality regresses.
+
 ## Round-72 sprint: compact small-variable Boolean bases
 
 Round 72 adds exact two-variable two-term coefficient solving with common-scalar

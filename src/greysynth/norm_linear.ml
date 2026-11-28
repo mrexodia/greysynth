@@ -820,7 +820,7 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
                   [ first, first_boolean; second, second_boolean ]
             | _ -> ())
       | _ -> ());
-      if count = 2 then (
+      if count = 2 && cost expression <= 128 then (
         let v10 = shifted.(1) and v01 = shifted.(2) and v11 = shifted.(3) in
         let cx = normalize (Z.sub v11 v01)
         and cy = normalize (Z.sub v11 v10)
@@ -856,7 +856,26 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
               if p && not q then c1 := Some shifted.(i);
               if q && not p then c2 := Some shifted.(i)
             done;
-            (match !c1, !c2 with
+            let c1, c2 =
+              match !c1, !c2 with
+              | Some c1, Some c2 -> Some c1, Some c2
+              | Some c1, None ->
+                  let value = ref None in
+                  for i = 0 to 3 do
+                    if b1 land (1 lsl i) <> 0 && b2 land (1 lsl i) <> 0 then
+                      value := Some (normalize (Z.sub shifted.(i) c1))
+                  done;
+                  Some c1, !value
+              | None, Some c2 ->
+                  let value = ref None in
+                  for i = 0 to 3 do
+                    if b1 land (1 lsl i) <> 0 && b2 land (1 lsl i) <> 0 then
+                      value := Some (normalize (Z.sub shifted.(i) c2))
+                  done;
+                  !value, Some c2
+              | None, None -> None, None
+            in
+            (match c1, c2 with
             | Some c1, Some c2 ->
                 let valid = ref true in
                 for i = 0 to 3 do
@@ -865,7 +884,15 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
                          (if b2 land (1 lsl i) <> 0 then c2 else Z.zero)) in
                   if not (Z.equal value shifted.(i)) then valid := false
                 done;
-                if !valid then offer_linear_sum offset [ c1, synth2 b1; c2, synth2 b2 ]
+                if !valid then (
+                  let e1 = synth2 b1 and e2 = synth2 b2 in
+                  offer_linear_sum offset [ c1, e1; c2, e2 ];
+                  if Z.equal c1 c2 && not (Z.equal c1 Z.zero) then
+                    offer (scale c1 (E.binary E.Plus e1 e2));
+                  if Z.equal (normalize (Z.add c1 c2)) Z.zero
+                     && not (Z.equal c1 Z.zero) then (
+                    offer (scale c1 (E.binary E.Minus e1 e2));
+                    offer (scale c2 (E.binary E.Minus e2 e1))))
             | _ -> ())
           done
         done)
