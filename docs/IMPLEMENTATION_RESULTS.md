@@ -2791,6 +2791,25 @@ all proofs fail-closed, but misses the requested smoke quality, L5, core, and
 capabilities/frontier targets. L5 quality regresses and remains the primary
 follow-up.
 
+## Round-73 sprint: two's-complement peepholes
+
+Round 73 adds direct `~((-1)+x) -> -x`, `~(x-1) -> -x`, and
+`(c*x)-1 -> ~((-c)*x)` rewrites, plus signed additive AC canonicalization for
+small atoms. `test/round73_test.ml` passes.
+
+Artifacts are `/tmp/r73-smoke/out.jsonl`, `/tmp/r73-l5/out.jsonl`, and
+`/tmp/r73-cq/out.jsonl`. All 304 rows establish with zero refutations, unknowns,
+errors, or timeouts.
+
+| Gate | Established | Exact <= GT | Quality before -> after | Strict decreases |
+|---|---:|---:|---:|---:|
+| Shrunk Tigress L5 | 153/153 | 6 | 13.1783x -> 13.3550x | 153/153 |
+| C-MBA + QSynth EA | 89/89 | 3 | 3.7085x -> 3.6733x | 89/89 |
+| Regression smoke | 62/62 | 55* | 0.7846x -> 0.9141x | 62/62 |
+
+`*` Smoke exact counts cover 58 usable-GT rows. The focused C-MBA/QSynth stage
+improves slightly, while smoke and the newly pruned L5 quality regress.
+
 ## Round-72B sprint: exact two-term and factored Boolean search
 
 Round 72B extends the two-variable solver with subset-pair coefficient recovery

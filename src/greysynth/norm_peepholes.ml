@@ -30,6 +30,12 @@ let rec peepholes evaluate expression =
   | E.Unary { f = E.Not;
               x = E.Binary { f = E.Minus; x = base; y = one; _ }; _ }
     when is_number Z.one one -> [ E.unary E.Minus base ]
+  | E.Unary { f = E.Not;
+              x = E.Binary { f = E.Plus; x = E.Cst fill; y = base; _ }; _ }
+    when Bitvector.is_fill fill -> [ E.unary E.Minus base ]
+  | E.Unary { f = E.Not;
+              x = E.Binary { f = E.Plus; x = base; y = E.Cst fill; _ }; _ }
+    when Bitvector.is_fill fill -> [ E.unary E.Minus base ]
   | E.Unary { f = E.Not; x = E.Unary { f = E.Minus; x = base; _ }; _ } ->
       [ E.binary E.Minus base (integer (E.sizeof base) 1) ]
   | E.Unary { f = E.Not; x = E.Binary { f = E.And; x; y; _ }; _ } ->
@@ -85,6 +91,18 @@ let rec peepholes evaluate expression =
     when Bitvector.is_fill fill ->
       let positive = Bitvector.neg coefficient in
       [ E.unary E.Not (E.binary E.Mul (E.constant positive) body) ]
+  | E.Binary { f = E.Minus;
+               x = E.Binary { f = E.Mul; x = E.Cst coefficient; y = body; _ };
+               y = one; _ }
+    when is_number Z.one one ->
+      [ E.unary E.Not
+          (E.binary E.Mul (E.constant (Bitvector.neg coefficient)) body) ]
+  | E.Binary { f = E.Minus;
+               x = E.Binary { f = E.Mul; x = body; y = E.Cst coefficient; _ };
+               y = one; _ }
+    when is_number Z.one one ->
+      [ E.unary E.Not
+          (E.binary E.Mul (E.constant (Bitvector.neg coefficient)) body) ]
   | E.Binary { f; x; y; _ } ->
       let folded =
         match constant_value x, constant_value y with

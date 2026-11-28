@@ -34,6 +34,12 @@ let demorgan_not expression =
           choose [ direct; E.binary E.Or (visit (depth + 1) x) (visit (depth + 1) y) ]
       | E.Binary { f = E.Or; x; y; _ } ->
           choose [ direct; E.binary E.And (visit (depth + 1) x) (visit (depth + 1) y) ]
+      | E.Binary { f = E.Minus; x = a; y = one; _ }
+        when is_number Z.one one -> choose [ direct; E.unary E.Minus a ]
+      | E.Binary { f = E.Plus; x = E.Cst fill; y = a; _ }
+        when Bitvector.is_fill fill -> choose [ direct; E.unary E.Minus a ]
+      | E.Binary { f = E.Plus; x = a; y = E.Cst fill; _ }
+        when Bitvector.is_fill fill -> choose [ direct; E.unary E.Minus a ]
       | E.Binary { f = E.Xor; x; y; _ } ->
           choose [ direct; E.binary E.Xor (visit (depth + 1) x) y;
                    E.binary E.Xor x (visit (depth + 1) y) ]
@@ -147,14 +153,23 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
           flatten operation (flatten operation acc x) y
       | value -> value :: acc
     in
+    let rec signed sign acc = function
+      | E.Binary { f = E.Plus; x; y; _ } -> signed sign (signed sign acc x) y
+      | E.Binary { f = E.Minus; x; y; _ } -> signed (not sign) (signed sign acc x) y
+      | E.Unary { f = E.Minus; x; _ } -> signed (not sign) acc x
+      | value -> (if sign then value else E.unary E.Minus value) :: acc
+    in
     match original with
-    | E.Binary { f = (E.Plus | E.Mul as operation); _ } ->
-        let terms = flatten operation [] original |> List.sort E.compare in
-        if List.length terms > 4 then original
-        else
-          let canonical = build_balanced operation terms in
-          record_ring original canonical;
-          canonical
+    | E.Binary { f = (E.Plus | E.Minus); _ } | E.Unary { f = E.Minus; _ } ->
+        let terms = signed true [] original |> List.sort E.compare in
+        if List.length terms > 4 then original else
+          let canonical = build_balanced E.Plus terms in
+          record_ring original canonical; canonical
+    | E.Binary { f = E.Mul; _ } ->
+        let terms = flatten E.Mul [] original |> List.sort E.compare in
+        if List.length terms > 4 then original else
+          let canonical = build_balanced E.Mul terms in
+          record_ring original canonical; canonical
     | _ -> original
   in
   let bitwise_linear_atoms = Nodes.create 32
