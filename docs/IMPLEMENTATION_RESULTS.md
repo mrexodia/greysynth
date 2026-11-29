@@ -4290,3 +4290,41 @@ legacy quality is `1.5447x`. Compared with Milestone 92, held-out exact hits
 improve from 63/112 to 67/112 and quality from `1.6276x` to `1.5447x`. No
 individual held-out case, expression, identifier, output, or certificate was
 inspected.
+
+## Round-101 complement offsets and mask factoring
+
+Round 101 adds complement-offset folding, direct mask-conjunction association,
+flattened additive negation matching in factor pullout, and generalized
+factored XOR-delta proof decomposition. Complement offsets and mask identities
+use only ring and linear-MBA replay. `test/round101_test.ml`, historical
+permutation replay, and the complete warning-clean `DUNE_CONFIG__JOBS=1 make
+test` gate pass. The proof kernel is unchanged.
+
+Nine mandatory development checks meet their bounds, including complement
+offsets, cyclic mask association (`86fb... -> 30`), negated factors, `cd57...`,
+and `2b8...`. The `fd5a...` factored three-input carry and `0609...` large
+multi-term cases remain unresolved.
+
+Artifacts are `/tmp/r101-smoke/out.jsonl`, `/tmp/r101-v2-core64/out.jsonl`, and
+`/tmp/r101-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Every core row strictly
+decreases. Smoke records 62/62 strict, 57/58 exact, at `0.7966x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 344/448 (76.8%) | 448 | 1.3513x |
+| mba-oses-inspired-v2 | 190/190 | 130/190 (68.4%) | 190 | 1.8152x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 383/514 (74.5%) | 514 | 1.4747x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 91/124 (73.4%) | 124 | 1.4786x |
+
+OSES exceeds the requested 124/190 threshold at 130/190, while core
+capabilities remains below 360/448 at 344. OSES correlated-factor lattices
+reaches 34/39, quadratic transvection and dependent-feedback inverse 32/39,
+linear overlap 36/39, threshold triangles 26/39, and cyclic controlled exchange
+retains 1/8 exact. Aggregate-only validation sets records at 91/124 and
+`1.4786x`; no individual validation case was inspected.

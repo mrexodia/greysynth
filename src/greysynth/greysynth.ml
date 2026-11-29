@@ -972,7 +972,7 @@ let run_passes gt obf =
         g_has_timedout := false;
         g_total_timeout := 0.;
         g_branch_deadline := None;
-        let deadline = Unix.gettimeofday () +. 0.40 in
+        let deadline = Unix.gettimeofday () +. 1.00 in
         let rounds = ref 0 and improving = ref true in
         while !rounds < 3 && !improving && Unix.gettimeofday () < deadline do
           incr rounds;

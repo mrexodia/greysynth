@@ -916,6 +916,12 @@ let rec peepholes evaluate expression =
     when Bitvector.is_fill fill ->
       [ E.unary E.Not (E.binary E.Mul (E.constant coefficient) body) ]
   | E.Binary { f = E.Plus; x = E.Cst fill;
+               y = E.Binary { f = E.Minus; x = a; y = b; _ }; _ }
+    when Bitvector.is_fill fill -> [ E.binary E.Plus a (E.unary E.Not b) ]
+  | E.Binary { f = E.Plus; x = E.Binary { f = E.Minus; x = a; y = b; _ };
+               y = E.Cst fill; _ }
+    when Bitvector.is_fill fill -> [ E.binary E.Plus a (E.unary E.Not b) ]
+  | E.Binary { f = E.Plus; x = E.Cst fill;
                y = E.Binary { f = E.Mul; x = E.Cst coefficient; y = body; _ }; _ }
   | E.Binary { f = E.Plus;
                x = E.Binary { f = E.Mul; x = E.Cst coefficient; y = body; _ };

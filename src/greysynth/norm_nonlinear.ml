@@ -816,6 +816,47 @@ let limb_product_candidate cost expression =
       |> List.find_opt (fun _ -> true)
   | _ -> None
 
+let complement_offset_candidate cost expression =
+  let rec flatten sign node result = match node with
+    | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)
+    | E.Binary { f = E.Minus; x; y; _ } -> flatten (not sign) y (flatten sign x result)
+    | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) x result
+    | term -> (sign, term) :: result
+  in
+  let terms = flatten true expression [] |> List.rev |> Array.of_list in
+  let nonconstant = Array.fold_left (fun n (_,term) ->
+      if Option.is_some (constant_value term) then n else n+1) 0 terms in
+  if nonconstant < 2 then None else
+  let answer = ref None in
+  for i=0 to Array.length terms-1 do
+    match terms.(i), constant_value (snd terms.(i)) with
+    | (stored_sign,_), Some value
+      when Z.equal (Bitvector.value_of value) Z.one
+           || Z.equal (Bitvector.value_of value) (Z.pred (Z.shift_left Z.one (E.sizeof expression))) ->
+        let constant_sign = if Z.equal (Bitvector.value_of value) Z.one
+          then stored_sign else not stored_sign in
+        for j=0 to Array.length terms-1 do
+          if i<>j && Option.is_none !answer then
+            let term_sign, body = terms.(j) in
+            if (constant_sign && term_sign) || ((not constant_sign) && not term_sign) then (
+              let replacement = if constant_sign then E.unary E.Minus (E.unary E.Not body)
+                else E.unary E.Not body in
+              let pair_lhs = E.binary E.Plus
+                  (if stored_sign then snd terms.(i) else E.unary E.Minus (snd terms.(i)))
+                  (if term_sign then body else E.unary E.Minus body) in
+              let used=[i;j] and remainder=ref[] in
+              Array.iteri(fun k(s,t)->if not(List.mem k used)then remainder:=(if s then t else E.unary E.Minus t)::!remainder)terms;
+              let rest=match List.rev !remainder with []->zeros(E.sizeof expression)|h::t->List.fold_left(E.binary E.Plus)h t in
+              let grouped=E.binary E.Plus pair_lhs rest and with_rhs=E.binary E.Plus replacement rest in
+              let candidate=if E.is_equal rest(zeros(E.sizeof expression))then replacement else with_rhs in
+              if cost candidate<=cost expression then answer:=Some(candidate,
+                [expression,grouped;with_rhs,candidate],[pair_lhs,replacement])
+            )
+        done
+    | _ -> ()
+  done;
+  !answer
+
 let rec factored_xor_delta_candidate cost expression =
   let width = E.sizeof expression in
   let parse_scaled expected = function
@@ -922,7 +963,31 @@ let three_xor_delta_candidate cost expression =
                 (E.binary E.Mul (constant width (Z.of_int 2)) majority) in
             let candidate = E.binary E.Xor x (E.binary E.Xor y z) in
             if cost candidate < cost expression then
-              Some (candidate, [ canonical, candidate ], [ sum, expanded ])
+              let ring_ok = match ring_polynomial_candidate cost
+                  (E.binary E.Minus sum expanded) with
+                | Some value -> E.is_equal value (zeros (E.sizeof expression))
+                | None -> false in
+              let factor_proof () =
+                let factors = function
+                  | E.Binary { f = E.Mul; x; y; _ } -> [x,y; y,x] | _ -> [] in
+                let sum_parts = match sum with
+                  | E.Binary { f = E.Plus; x; y; _ } -> [x,y; y,x] | _ -> [] in
+                let triples = [x,y,z; x,z,y; y,z,x] in
+                List.find_map (fun (first,second,rest) ->
+                  List.find_map (fun (m,a) ->
+                    List.find_map (fun (mm,b) -> if not (E.is_equal m mm) then None else
+                      List.find_map (fun (e1,r) -> if not (E.is_equal r rest) then None else
+                        List.find_map (fun (em,s) -> if not (E.is_equal em m) then None else
+                          let ab=E.binary E.Plus a b in
+                          let mab=E.binary E.Mul m ab in
+                          let xy=E.binary E.Plus first second in
+                          Some ([s,ab], [mab,xy;E.binary E.Plus xy rest,expanded]))
+                          (factors e1)) sum_parts) (factors second)) (factors first)) triples
+              in
+              if ring_ok then Some (candidate,[canonical,candidate],[sum,expanded])
+              else (match factor_proof () with
+                | Some (linear,rings) -> Some(candidate,(canonical,candidate)::linear,rings)
+                | None -> Some(candidate,[canonical,candidate;sum,expanded],[]))
             else None) |> List.sort (fun (a,_,_) (b,_,_) -> Int.compare (cost a) (cost b))
           |> List.find_opt (fun _ -> true))
   | _ -> None
@@ -1191,7 +1256,15 @@ let ring_factor_unit_candidate cost expression =
       | E.Binary { f = E.Minus; x = a; y = b; _ },
         E.Binary { f = E.Minus; x = c; y = d; _ } ->
           E.is_equal a d && E.is_equal b c
-      | _ -> false
+      | _ ->
+          let rec flatten sign result = function
+            | E.Binary { f = E.Plus; x; y; _ } -> flatten sign (flatten sign result x) y
+            | E.Binary { f = E.Minus; x; y; _ } -> flatten (not sign) (flatten sign result x) y
+            | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) result x
+            | term -> (sign,term)::result in
+          let l=List.sort Stdlib.compare(flatten true [] left)
+          and r=List.sort Stdlib.compare(List.map(fun(s,t)->not s,t)(flatten true [] right))in
+          l=r
     in
     let factor_relation left right =
       if E.is_equal left right then Some false
@@ -1660,6 +1733,53 @@ let ring_complement_factor_candidate cost expression =
         | _ -> ()) (product_parts term)
   done;
   !answer
+
+let mask_conjunction_candidate cost expression =
+  match expression with
+  | E.Binary { f = E.And; x; y; _ } ->
+      let attempts = match x,y with
+        | a, E.Binary { f = E.And; x=c; y=d; _ }
+        | E.Binary { f = E.And; x=c; y=d; _ }, a -> [a,c,d;a,d,c]
+        | _ -> [] in
+      let special a c =
+        let same_pair left right x y =
+          (E.is_equal left x && E.is_equal right y)
+          || (E.is_equal left y && E.is_equal right x) in
+        match a,c with
+        | E.Unary { f=E.Not; x=E.Binary { f=E.Minus;
+            x=E.Binary { f=E.Or; x=p; y=r; _ };
+            y=E.Binary { f=E.And; x=q; y=rr; _ }; _ }; _ },
+          E.Binary { f=E.Minus;
+            x=E.Binary { f=E.Or; x=pp; y=qq; _ };
+            y=E.Binary { f=E.And; x=pp2; y=r2; _ }; _ }
+          when E.is_equal r rr && same_pair p q pp qq
+               && E.is_equal p pp2 && E.is_equal r r2 ->
+            let left = E.binary E.Xor (E.binary E.Or p r) (E.binary E.And q r)
+            and right = E.binary E.Xor (E.binary E.Or p q) (E.binary E.And p r) in
+            let candidate = E.binary E.And q (E.unary E.Not p) in
+            Some (candidate, [
+              (match a with E.Unary { x; _ } -> x | _ -> a), left;
+              c, right;
+              E.binary E.And (E.unary E.Not left) right, candidate ])
+        | _ -> None
+      in
+      attempts |> List.filter_map(fun(a,c,d)->
+        let pair=E.binary E.And a c in
+        let candidates = Option.to_list (special a c) @ Option.to_list (special c a)
+          @ List.map (fun candidate -> candidate, [pair,candidate])
+              (linear_candidates~max_atoms:5 cost pair
+               @ linear_candidates~max_atoms:5~semantic_bitwise:true cost pair) in
+        match candidates
+          |>List.sort_uniq (fun (a,_) (b,_) -> E.compare a b)
+          |>List.filter(fun (candidate,_)->cost candidate<cost pair)
+          |>List.sort(fun (a,_) (b,_)->Int.compare(cost a)(cost b)) with
+        | (reduced,edges)::_->let candidate=E.binary E.And reduced d in
+          let associated=E.binary E.And pair d in
+          if cost candidate<cost expression then
+            Some(candidate,(expression,associated)::edges)else None
+        |[]->None)
+      |>List.sort(fun(a,_)(b,_)->Int.compare(cost a)(cost b))|>List.find_opt(fun _->true)
+  | _ -> None
 
 let bitwise_selector_candidate cost expression =
   let same = E.is_equal in
