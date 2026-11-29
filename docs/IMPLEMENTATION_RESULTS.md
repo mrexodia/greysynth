@@ -4168,3 +4168,39 @@ triangles reaches 25/39, interacting convolutions 17/39, signed wrapping borrow
 13/21, order-three readouts 10/18, and quadratic transvection readouts 28/39.
 All 660 rows strictly decrease in this run. No individual validation case was
 inspected.
+
+## Round-96B typed pipeline polish
+
+Round 96B restores the `>256` main-DAG threshold while retaining targeted typed
+cleanup, extends barrel conditions to bare and equality-tested high bits with
+arbitrary contiguous count slices, strips high rotate-count bits, adds guarded
+shift-count ITEs, aligns flattened bitwise-concat boundaries, and supports
+zero-high and mixed-pair limb reconstruction plus nested carry-out chains.
+`test/round96_test.ml` includes rotate-count and zero-high limb replay. The
+complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate passes; the proof
+kernel is unchanged.
+
+Focused development checks recover comparison and cross-limb targets, including
+`bf381... -> 19`; split-barrel and deep carry chains improve but remain above
+requested bounds (`0be02... -> 21`, `5cec... -> 56`, `b343... -> 70`).
+
+Artifacts are `/tmp/r96b-smoke/out.jsonl`, `/tmp/r96b-v2-typed64/out.jsonl`,
+`/tmp/r96b-v2-typed64-score.txt`, `/tmp/r96b-v2-typed32/out.jsonl`, and
+`/tmp/r96b-v2-typed32-score.txt`. Independent replay establishes all 478 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.7942x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| typed64 boundaries | 200/200 | 175/200 (87.5%) | 194 | 1.0827x |
+| typed64 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed32 boundaries | 200/200 | 176/200 (88.0%) | 194 | 1.0651x |
+| typed32 regression | 8/8 | 8/8 | 8 | 1.0000x |
+
+Typed64 comparison consumers, count/cast/sign-fill, staggered packing, total
+division, biased windows, and guarded lanes all reach 100%; mixed-sort
+projection is 17/18 and predicate routing 21/24. Aggregate-only typed64
+validation reaches 41/47 at `1.1022x`; typed32 reaches 26/31 at `1.1258x`.
+Cross-width exact counts differ by one row. Decoded boundary placement remains
+0/8, so the final zero-0%-family target is still unmet. No individual validation
+case was inspected.
