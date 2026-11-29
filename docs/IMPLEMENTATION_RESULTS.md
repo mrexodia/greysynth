@@ -4129,3 +4129,42 @@ at `1.1160x`; typed32 reaches 23/31 at `1.1998x`. The two widths differ by five
 exact rows rather than perfect parity, and decoded boundary placement remains
 0/8, so the zero-0%-family target is still unmet. No individual validation case
 was inspected.
+
+## Round-97 factored deltas and zero-SMT sum identities
+
+Round 97 adds factored XOR-delta recovery, symmetric signed compound-borrow/OR
+combining, complement-delta folding, complement-factor pullout, and multi-term
+`(1+K)` ring factoring. All new algebraic candidates use only ring and
+linear-MBA replay; the direct DAG factor-group SMT path remains disabled so
+historical decidable-only certificates stay SMT-free. `test/round97_test.ml`
+and the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate pass. The
+proof kernel is unchanged.
+
+Ten mandatory development checks meet their target sizes, including factored
+XOR deltas at 33/41/41, compound borrow at 14/14/14, complement deltas at 18/26,
+and nonlinear polynomial unwrapping at 17/21. The large `060906...` multi-term
+case remains unresolved at 168 rather than 25.
+
+Artifacts are `/tmp/r97-smoke/out.jsonl`, `/tmp/r97-v2-core64/out.jsonl`, and
+`/tmp/r97-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.7954x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 322/448 (71.9%) | 448 | 1.4070x |
+| mba-oses-inspired-v2 | 190/190 | 104/190 (54.7%) | 190 | 1.9121x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 348/514 (67.7%) | 514 | 1.5322x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 78/124 (62.9%) | 124 | 1.5808x |
+
+Core capabilities approaches the requested 330/448 (73%+) target at 322/448
+(71.9%), while OSES remains two rows below 106/190. Threshold XOR-product
+triangles reaches 25/39, interacting convolutions 17/39, signed wrapping borrow
+13/21, order-three readouts 10/18, and quadratic transvection readouts 28/39.
+All 660 rows strictly decrease in this run. No individual validation case was
+inspected.

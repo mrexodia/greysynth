@@ -212,11 +212,23 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  ~linear_mba_equalities:[ !result, candidate ] !result candidate ->
             result := candidate
         | _ -> ());
+        (match factored_xor_delta_candidate cost !result with
+        | Some (candidate, linear_mba_equalities, ring_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-factored-xor-delta"
+                 ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                 !result candidate -> result := candidate
+        | _ -> ());
         (match compound_borrow_candidate cost !result with
-        | Some candidate
-          when try_smt (fun () -> Rewrite.accepts ~allow_equal_cost:true ~timeout:0.25
-                 ~pass:"dag-compound-borrow" !result candidate) ->
-            result := candidate
+        | Some (candidate, ring_equalities, linear_mba_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-compound-borrow"
+                 ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                 !result candidate -> result := candidate
+        | _ -> ());
+        (match complement_delta_candidate cost !result with
+        | Some (candidate, ring_equalities, linear_mba_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-complement-delta"
+                 ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                 !result candidate -> result := candidate
         | _ -> ());
         (match unary_neg_cleanup_candidate cost !result with
         | Some (candidate, ring_equalities, linear_mba_equalities)
@@ -542,6 +554,12 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                      ~equalities ~ring_equalities !result candidate ->
                 result := candidate
             | _ -> ())
+        | _ -> ());
+        (match ring_unit_multiterm_candidate cost !result with
+        | Some candidate
+          when Rewrite.accepts_compositional ~pass:"dag-ring-unit-multiterm"
+                 ~equalities:[] ~ring_equalities:[ !result, candidate ]
+                 !result candidate -> result := candidate
         | _ -> ());
         (match !result with
         | E.Binary { f = (E.Plus | E.Minus); _ } when cost !result <= 512 ->
