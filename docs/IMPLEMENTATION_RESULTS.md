@@ -3945,3 +3945,39 @@ establishes 120/120 with zero refutations, unknowns, errors, or timeouts; all
 Compared with Milestone 82, this improves exact hits from 53/112 to 63/112 and
 quality from `1.7315x` to `1.6276x`. No individual held-out case, expression,
 identifier, output, or certificate was inspected.
+
+## Round-93 typed Wave-6 pipeline and limb recovery
+
+Round 93 enables the non-SMT DAG pass for small roots containing narrow
+division/remainder operations, completing the previously unreachable probe in
+the real CLI pipeline. Split-half rotate and arithmetic-shift reconstruction,
+ITE half-stage/overshift merging, all three-term extended subtraction forms,
+right-association of multi-limb concatenations, and sign/zero-extended limb
+recombination are added. `test/round93_test.ml`, focused independent replay,
+and the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate pass; the
+proof kernel is unchanged.
+
+Mandatory development checks establish with zero unknowns: both division cases
+reach 9, crossed-limb subtraction reaches 14, and nested signed/zero limbs reach
+53. The split-boundary cases improve to 22 and 32 but miss their requested
+18/28 bounds.
+
+Artifacts are `/tmp/r93-smoke/out.jsonl`, `/tmp/r93-v2-typed64/out.jsonl`,
+`/tmp/r93-v2-typed64-score.txt`, `/tmp/r93-v2-typed32/out.jsonl`, and
+`/tmp/r93-v2-typed32-score.txt`. Independent replay establishes all 478 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.8107x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| typed64 boundaries | 200/200 | 142/200 (71.0%) | 189 | 1.1675x |
+| typed64 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed32 boundaries | 200/200 | 142/200 (71.0%) | 189 | 1.1537x |
+| typed32 regression | 8/8 | 8/8 | 8 | 1.0000x |
+
+Typed total division reaches 18/18 exact, cross-limb carry/borrow 14/18, and
+nested-flag arithmetic records its first exact hit. Aggregate-only typed64
+validation improves from 29/47 at `1.3439x` to 32/47 at `1.1830x`; typed32
+validation is 18/31 at `1.2767x`. Exact counts reproduce perfectly across 64-
+and 32-bit tracks. The requested 150/200 exact target was not reached; no
+individual validation case was inspected.

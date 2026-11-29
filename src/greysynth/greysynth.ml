@@ -682,7 +682,25 @@ let run_preprocessing gt input =
   run_root_complementary_atoms ();
   run_root_correlated_null ();
   let input_dag_size = dag_size_of_expr !best in
-  if (size_of_expr !best > 256 || input_dag_size > 128) && input_dag_size <= 2048
+  let narrow_divrem =
+    let memo = Sexpr.BvTbl.create 64 in
+    let rec visit node =
+      match Sexpr.BvTbl.find_opt memo node with
+      | Some result -> result
+      | None ->
+          let result = match node with
+            | Sexpr.Expr.Binary {
+                f = (Sexpr.Expr.Udiv | Sexpr.Expr.Sdiv | Sexpr.Expr.Umod | Sexpr.Expr.Smod);
+                _ } when Sexpr.Expr.sizeof node <= 8 -> true
+            | Sexpr.Expr.Unary { x; _ } -> visit x
+            | Sexpr.Expr.Binary { x; y; _ } -> visit x || visit y
+            | Sexpr.Expr.Ite { c; t; e; _ } -> visit c || visit t || visit e
+            | _ -> false
+          in Sexpr.BvTbl.add memo node result; result
+    in visit !best
+  in
+  if (size_of_expr !best > 256 || input_dag_size > 128 || narrow_divrem)
+     && input_dag_size <= 2048
   then (
     let giant = size_of_expr !best > 100_000 in
     let maximum_rounds = if giant then 12 else 4
