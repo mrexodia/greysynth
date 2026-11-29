@@ -744,6 +744,18 @@ let partial_linear_sum_candidate cost expression =
           ring_equalities := linear_ring_edges @ !ring_equalities;
           Some (candidate, List.rev !ring_equalities, linear_equalities)
 
+let ite_mask_candidate cost expression =
+  match expression with
+  | E.Ite { c; t; e; _ } when E.sizeof c = 1 && is_number Z.zero t ->
+      let mask = E.unary (E.Sext (E.sizeof e - 1)) c in
+      let candidate = E.binary E.And e (E.unary E.Not mask) in
+      if cost candidate <= cost expression then Some candidate else None
+  | E.Ite { c; t; e; _ } when E.sizeof c = 1 && is_number Z.zero e ->
+      let mask = E.unary (E.Sext (E.sizeof t - 1)) c in
+      let candidate = E.binary E.And t mask in
+      if cost candidate <= cost expression then Some candidate else None
+  | _ -> None
+
 let compound_borrow_candidate cost expression =
   let rec flatten sign node result = match node with
     | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)

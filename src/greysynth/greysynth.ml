@@ -699,7 +699,7 @@ let run_preprocessing gt input =
           in Sexpr.BvTbl.add memo node result; result
     in visit !best
   in
-  if (size_of_expr !best >= 6 || input_dag_size > 128 || narrow_divrem)
+  if (size_of_expr !best > 256 || input_dag_size > 128 || narrow_divrem)
      && input_dag_size <= 2048
   then (
     let giant = size_of_expr !best > 100_000 in

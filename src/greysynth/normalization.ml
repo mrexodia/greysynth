@@ -205,6 +205,13 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         let result = ref rebuilt in
         if not !soft_stopped then
         (try
+        (match ite_mask_candidate cost !result with
+        | Some candidate
+          when Rewrite.accepts_compositional ~allow_equal_cost:true
+                 ~pass:"dag-ite-mask" ~equalities:[]
+                 ~linear_mba_equalities:[ !result, candidate ] !result candidate ->
+            result := candidate
+        | _ -> ());
         (match compound_borrow_candidate cost !result with
         | Some candidate
           when try_smt (fun () -> Rewrite.accepts ~allow_equal_cost:true ~timeout:0.25

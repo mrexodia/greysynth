@@ -1197,6 +1197,23 @@ let rec peepholes evaluate expression =
                 Some (a, b, Option.get (bit_extension target flag))
             | _ -> None
           in
+          let zero_high = match low_part, high_part with
+            | E.Binary { f = E.Minus; x = low_a; y = low_b; _ },
+              E.Binary { f = E.Minus; x = high_a; y = flag; _ }
+              when Option.is_some (bit_extension high_width flag) ->
+                (match recombine_slice_pair high_a low_a with
+                | Some wide_a ->
+                    [ E.binary E.Minus wide_a (E.unary (E.Uext high_width) low_b) ]
+                | None -> [])
+            | E.Binary { f = E.Plus; x = low_a; y = low_b; _ },
+              E.Binary { f = E.Plus; x = high_a; y = flag; _ }
+              when Option.is_some (bit_extension high_width flag) ->
+                (match recombine_slice_pair high_a low_a with
+                | Some wide_a ->
+                    [ E.binary E.Plus wide_a (E.unary (E.Uext high_width) low_b) ]
+                | None -> [])
+            | _ -> []
+          in
           let sub = match low_part, subtraction_parts high_width high_part with
             | E.Binary { f = E.Minus; x = low_a; y = low_b; _ },
               Some (high_a, high_b, _) ->
@@ -1217,7 +1234,7 @@ let rec peepholes evaluate expression =
                 | _ -> [])
             | _ -> []
           in
-          add @ add_with_carry @ sub @ sub_with_borrow
+          zero_high @ add @ add_with_carry @ sub @ sub_with_borrow
       in
       let boolean_factoring () =
         let factor outer inner rebuild =
@@ -1909,6 +1926,18 @@ let rec peepholes evaluate expression =
                && Bitvector.equal left_mask (Bitvector.lognot right_mask) -> [ left ]
         | _ -> []
       in
+      let rotate_count_strip () =
+        if f <> E.Rol && f <> E.Ror then []
+        else if (width land (width - 1)) <> 0 then []
+        else
+          let bits = Z.trailing_zeros (Z.of_int width) in
+          match y with
+          | E.Unary { f = E.Uext _;
+                      x = E.Binary { f = E.Concat; y = low; _ }; _ }
+            when E.sizeof low = bits ->
+              [ E.binary f x (E.unary (E.Uext (width - bits)) low) ]
+          | _ -> []
+      in
       let branchless_overshift () =
         if f <> E.And then []
         else
@@ -1948,19 +1977,25 @@ let rec peepholes evaluate expression =
             and half = word_width / 2 in
             let count_source = match y with
               | E.Unary { f = E.Uext _;
-                          x = E.Unary { f = E.Restrict { lo = 0; hi }; x = count; _ }; _ }
-                when hi = log_width - 2 -> Some count
+                          x = E.Unary { f = E.Restrict { lo; hi }; x = count; _ }; _ }
+                when hi - lo = log_width - 2 -> Some (count, lo)
               | _ -> None
             in
-            let condition count = function
+            let condition count low_start = function
+              | E.Unary { f = E.Restrict { lo; hi }; x = other; _ }
+                when lo = low_start + log_width - 1 && hi = lo
+                     && same count other -> Some true
               | E.Binary { f = E.Eq; x; y; _ } ->
-                  let check bit zero = match bit with
-                    | E.Unary { f = E.Restrict { lo; hi }; x = other; _ } ->
-                        lo = log_width - 1 && hi = lo && same count other
-                        && is_number Z.zero zero
-                    | _ -> false
-                  in check x y || check y x
-              | _ -> false
+                  let check bit value = match bit, constant_value value with
+                    | E.Unary { f = E.Restrict { lo; hi }; x = other; _ }, Some value
+                      when lo = low_start + log_width - 1 && hi = lo
+                           && same count other ->
+                        if Bitvector.is_zeros value then Some false
+                        else if Z.equal (Bitvector.value_of value) Z.one then Some true
+                        else None
+                    | _ -> None
+                  in (match check x y with Some _ as result -> result | None -> check y x)
+              | _ -> None
             in
             let half_shift source = function
               | E.Unary { f = E.Uext extension;
@@ -1988,10 +2023,17 @@ let rec peepholes evaluate expression =
               | _ -> false
             in
             match count_source, x with
-            | Some count, E.Ite { c; t = source; e = shifted; _ }
-              when condition count c && half_shift source shifted ->
-                let full_count = E.restrict ~lo:0 ~hi:(log_width - 1) count in
-                [ E.binary f source (E.unary (E.Uext (word_width - log_width)) full_count) ]
+            | Some (count, low_start), E.Ite { c; t; e; _ } ->
+                (match condition count low_start c with
+                | Some true when half_shift e t ->
+                    let full_count = E.restrict ~lo:low_start
+                        ~hi:(low_start + log_width - 1) count in
+                    [ E.binary f e (E.unary (E.Uext (word_width - log_width)) full_count) ]
+                | Some false when half_shift t e ->
+                    let full_count = E.restrict ~lo:low_start
+                        ~hi:(low_start + log_width - 1) count in
+                    [ E.binary f t (E.unary (E.Uext (word_width - log_width)) full_count) ]
+                | _ -> [])
             | _ -> []
       in
       let sign_mask_shift () =
@@ -2369,7 +2411,7 @@ let rec peepholes evaluate expression =
       @ count_assembly () @ shifted_uext_packing () @ wrap_extend ()
       @ signed_division () @ ite_cancellation ()
       @ split_limb_equality () @ split_limb_comparison () @ associated_boolean_sum ()
-      @ mask_compositions () @ branchless_overshift () @ barrel_shift () @ sign_mask_shift ()
+      @ mask_compositions () @ rotate_count_strip () @ branchless_overshift () @ barrel_shift () @ sign_mask_shift ()
       @ signed_mask_select () @ branchless_select () @ shift_mask () @ identities
   | E.Ite { c; t; e; _ } ->
       if same t e then [ t ]

@@ -92,6 +92,14 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
     (peepholes constants.eval expression);
   Option.iter (fun candidate ->
       candidates :=
+        { expr = candidate; pass = "ite-mask"; equalities = [];
+          ring_equalities = []; poly_equalities = [];
+          linear_mba_equalities = [ expression, candidate ];
+          semilinear_mba_equalities = []; allow_equal_cost = true }
+        :: !candidates)
+    (ite_mask_candidate cost expression);
+  Option.iter (fun candidate ->
+      candidates :=
         { expr = candidate; pass = "compound-borrow";
           equalities = [ expression, candidate ];
           ring_equalities = []; poly_equalities = [];

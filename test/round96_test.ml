@@ -19,4 +19,6 @@ let ()=
  ignore(simplify(E.ite cond(E.binary E.Ror a k)a));
  let low=v"r96_low"4 in let assembled=E.binary E.Plus(E.unary(E.Uext 28)low)(E.binary E.And(c 32 16)(E.unary(E.Sext 31)cond)) in ignore(simplify assembled);
  let a16=v"r96_a16"16 and b16=v"r96_b16"16 in let sum=E.binary E.Plus(E.unary(E.Uext 16)a16)(E.unary(E.Uext 16)b16) in let carry=E.restrict~lo:16~hi:16(E.binary E.Plus(E.unary(E.Uext 1)a16)(E.unary(E.Uext 1)b16)) in let corrected=E.binary E.Minus sum(E.binary E.Lsl(E.unary(E.Uext 31)carry)(c 32 16)) in ignore(simplify corrected);
+ let high=v"r96_high"3 and low5=v"r96_low5"5 in let rotate_count=E.unary(E.Uext 24)(E.binary E.Concat high low5) in ignore(simplify(E.binary E.Rol x rotate_count));
+ let y17=v"r96_y17"17 and lowx=E.restrict~lo:0~hi:16 x in let borrow=E.binary E.Ult lowx y17 in let highx=E.binary E.Minus(E.restrict~lo:17~hi:31 x)(E.unary(E.Uext 14)borrow) in let limb=E.binary E.Concat highx(E.binary E.Minus lowx y17) in ignore(simplify limb);
  ignore bit;Printf.printf"round96_test: typed wave-7 identities passed\n"

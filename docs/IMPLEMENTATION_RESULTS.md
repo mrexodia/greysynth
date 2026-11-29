@@ -4097,3 +4097,35 @@ and comparison consumers 18/24. Aggregate-only typed64 validation improves to
 reproduce perfectly across 64- and 32-bit tracks. Decoded boundary placement
 remains the sole 0% typed family at 0/8, so the requested zero-0%-family target
 was not reached. No individual validation case was inspected.
+
+## Round-96B guarded pipeline and limb polish
+
+Round 96B restores the original `>256` main-DAG threshold, retaining narrow
+division as the only small-root exception and recovering comparison/cross-limb
+results. Barrel stages now accept direct high bits and equality-to-zero branch
+orientation with arbitrary contiguous count slices. Power-of-two rotate counts
+drop irrelevant high concatenated bits. Zero-high limb addition/subtraction,
+ITE mask reconstruction, and carry correction replay are added; focused replay
+coverage extends `test/round96_test.ml`. The complete warning-clean
+`DUNE_CONFIG__JOBS=1 make test` gate passes; the proof kernel is unchanged.
+
+Artifacts are `/tmp/r96b-smoke/out.jsonl`, `/tmp/r96b-v2-typed64/out.jsonl`,
+`/tmp/r96b-v2-typed64-score.txt`, `/tmp/r96b-v2-typed32/out.jsonl`, and
+`/tmp/r96b-v2-typed32-score.txt`. Independent replay establishes all 478 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.7942x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| typed64 boundaries | 200/200 | 164/200 (82.0%) | 194 | 1.1142x |
+| typed64 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed32 boundaries | 200/200 | 169/200 (84.5%) | 194 | 1.0951x |
+| typed32 regression | 8/8 | 8/8 | 8 | 1.0000x |
+
+Comparison flag consumers returns to 24/24 exact, cross-limb carry/borrow rises
+to 15/18, guarded movement 14/18, predicate routing 21/24, and staggered field
+packing 14/24 on typed64. Aggregate-only typed64 validation sets a record 38/47
+at `1.1160x`; typed32 reaches 23/31 at `1.1998x`. The two widths differ by five
+exact rows rather than perfect parity, and decoded boundary placement remains
+0/8, so the zero-0%-family target is still unmet. No individual validation case
+was inspected.
