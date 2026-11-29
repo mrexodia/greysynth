@@ -4453,3 +4453,59 @@ The strictly held-out v1 aggregate has 8/8 unchanged controls and 112/112
 strictly reduced transformed rows. Of the transformed rows, 68/112 meet the
 reference at `1.5251x` geometric-mean legacy quality. The seven suites consumed
 1,036.4 seconds of sequential wall time.
+
+## Round 103 Engine 1: mask-conditioned cofactoring
+
+Round 103 adds two width-polymorphic, zero-SMT engines. The disjoint-mask
+selector pass canonicalizes complement masks, including arithmetic-complement
+bridges, converts provably disjoint OR arms to XOR, distributes masked XOR
+payloads, cancels duplicate noise, factors common mask cubes, applies De Morgan
+mask extraction, and merges complementary cubes. Arithmetic mux cleanup rewrites
+`B + (M & A) - (M & B)` into `B ^ (M & (A ^ B))` before selector synthesis.
+
+The Shannon/Davio pass extends exact linear-MBA truth-table reconstruction to
+four through eight atoms. It uses memoized Shannon, positive-Davio, and
+negative-Davio decompositions, strips dead and linear-XOR variables, supports
+small additive holdouts, and reuses AC ring bridges from linear atom extraction.
+All producer edges use only `linear_mba_mod2w` and optional `ring_mod2w` rules;
+`src/proof/rewrite_proof.ml` is unchanged.
+
+`test/round103_test.ml` covers disjoint OR cancellation, arithmetic-complement
+masks, XOR and complemented-XOR noise, complementary cubes, arithmetic muxes,
+five-atom Shannon/Davio synthesis, width portability at 8/16/32/64 bits, a
+carry-bearing negative case, and independent certificate replay. `make
+test-fast` passes. The complete warning-clean `DUNE_CONFIG__JOBS=1 make test`
+gate passes after a contention-sensitive retry for the known Tigress
+`target_1016` case.
+
+The 12-case development gate establishes and independently replays every row
+with zero refutations, unknowns, errors, or timeouts. Ten meet the requested
+bounds. All seven displaced-selector cases fall from costs 84--365 to 21--34;
+cyclic rows reach 27, 65, and 75, while two remaining cyclic cases stop at 77
+and 145.
+
+Proof-first artifacts are `/tmp/r103-smoke/out.jsonl` and
+`/tmp/r103-v2-core64/out.jsonl`; score output is
+`/tmp/r103-v2-core64-score.txt`. Smoke establishes 62/62 strict reductions
+with zero refutations, unknowns, errors, or audit timeouts, 57/58 eligible exact,
+and a new `0.7874x` quality record in 20.9 seconds.
+
+| Round-103 core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 385/448 (85.9%) | 448 | 1.1530x |
+| mba-oses-inspired-v2 | 190/190 | 125/190 (65.8%) | 190 | 1.7313x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Round-103 core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 413/514 (80.4%) | 514 | 1.2971x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 97/124 (78.2%) | 124 | 1.3191x |
+
+Core64 establishes 660/660 with 660 strict reductions and zero refutations,
+unknowns, errors, or audit timeouts in 331.9 seconds. Compared with the
+Milestone-102 measurement, capabilities gains 37 exact hits, aggregate-only
+validation gains eight, and total exact hits rise from 496/660 to 532/660.
+Displaced nonlinear selectors jumps from 8/39 to 37/39 exact at `0.971x`, and
+cyclic controlled exchange rises from 1/8 to 3/8 at `1.416x`. No individual
+validation case was inspected.

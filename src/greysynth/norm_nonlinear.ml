@@ -1024,6 +1024,200 @@ let three_xor_delta_candidate cost expression =
           |> List.find_opt (fun _ -> true))
   | _ -> None
 
+type selector_literal = {
+  selector_base : E.t;
+  selector_positive : bool;
+  selector_expression : E.t;
+  selector_bridge : (E.t * E.t) option;
+}
+
+let disjoint_mask_selector_candidate cost expression =
+  if cost expression < 8 || cost expression > 4096 then None else
+  let width = E.sizeof expression in
+  let rec flatten operation = function
+    | E.Binary { f; x; y; _ } when f = operation ->
+        flatten operation x @ flatten operation y
+    | value -> [ value ]
+  in
+  let balanced operation identity = function
+    | [] -> identity | values -> build_balanced operation values
+  in
+  let literal = function
+    | E.Unary { f = E.Not; x; _ } as value ->
+        { selector_base=x; selector_positive=false; selector_expression=value;
+          selector_bridge=None }
+    | (E.Binary { f = E.Minus; x = E.Unary { f = E.Not; x = a; _ }; y=b; _ } as value) ->
+        let base=E.binary E.Plus a b in
+        let canonical=E.unary E.Not base in
+        { selector_base=base;selector_positive=false;selector_expression=canonical;
+          selector_bridge=Some(value,canonical) }
+    | (E.Binary { f = E.Plus; x = E.Unary { f = E.Not; x = a; _ }; y=b; _ } as value)
+    | (E.Binary { f = E.Plus; x=b; y = E.Unary { f = E.Not; x = a; _ }; _ } as value) ->
+        let base=E.binary E.Minus a b in
+        let canonical=E.unary E.Not base in
+        { selector_base=base;selector_positive=false;selector_expression=canonical;
+          selector_bridge=Some(value,canonical) }
+    | value ->
+        { selector_base=value;selector_positive=true;selector_expression=value;
+          selector_bridge=None }
+  in
+  let rec flatten_conjunction = function
+    |E.Binary { f=E.And;x;y;_ }->flatten_conjunction x@flatten_conjunction y
+    |E.Unary { f=E.Not;x=E.Binary { f=E.Or;x=u;y=v;_ };_ }->
+        flatten_conjunction(E.unary E.Not u)@flatten_conjunction(E.unary E.Not v)
+    |value->[value]
+  in
+  let normalize_arm arm =
+    let literals=flatten_conjunction arm |>List.map literal in
+    let expression=literals|>List.map(fun l->l.selector_expression)
+      |>balanced E.And (constant width Z.minus_one) in
+    expression,literals
+  in
+  let complementary left right =
+    List.exists(fun a->List.exists(fun b->a.selector_positive<>b.selector_positive
+      && E.is_equal a.selector_base b.selector_base)right)left
+  in
+  let bridges=ref [] in
+  let rec canonicalize node =
+    let parsed=literal node in
+    match parsed.selector_bridge with
+    |Some edge->bridges:=edge::!bridges;parsed.selector_expression
+    |None->match node with
+      |E.Unary { f;x;_ }->E.unary f(canonicalize x)
+      |E.Binary { f;x;y;_ }->E.binary f(canonicalize x)(canonicalize y)
+      |E.Ite { c;t;e;_ }->E.ite(canonicalize c)(canonicalize t)(canonicalize e)
+      |value->value
+  in
+  let normalize_or node =
+    let arms=flatten E.Or node in
+    if List.length arms<2 || List.length arms>8 then node else
+    let parsed=List.map normalize_arm arms in
+    List.iter(fun(_,ls)->List.iter(fun l->Option.iter(fun e->bridges:=e::!bridges)
+      l.selector_bridge)ls)parsed;
+    let rec pairwise=function
+      | []->true|(_,a)::rest->List.for_all(fun(_,b)->complementary a b)rest&&pairwise rest in
+    if pairwise parsed then parsed|>List.map fst|>balanced E.Xor(zeros width) else node
+  in
+  let rec normalize_top = function
+    | E.Binary { f=E.Xor;x;y;_ }->E.binary E.Xor(normalize_top x)(normalize_top y)
+    | (E.Binary { f=E.Or;_ } as node)->normalize_or node
+    | node->node
+  in
+  let rewritten=canonicalize expression in
+  let normalized=normalize_top rewritten in
+  let factor_key value=
+    let l=literal value in l.selector_base,l.selector_positive,l.selector_expression
+  in
+  let factors term=flatten_conjunction term|>List.map factor_key
+    |>List.sort(fun(a,pa,_)(b,pb,_)->let c=E.compare a b in if c<>0 then c else Bool.compare pa pb) in
+  let expr_of fs=fs|>List.map(fun(_,_,e)->e)|>balanced E.And(constant width Z.minus_one) in
+  let compare_factor(a,pa,_)(b,pb,_)=let c=E.compare a b in if c<>0 then c else Bool.compare pa pb in
+  let equal_factors a b=List.compare compare_factor a b=0 in
+  let cancel terms=
+    terms|>List.sort (List.compare compare_factor)
+    |>List.fold_left(fun acc term->match acc with
+      | previous::rest when equal_factors previous term->rest
+      | _->term::acc)[]|>List.rev in
+  let expand_noise terms =
+    let find_partner rest x = List.exists(equal_factors x)rest in
+    let expand_one all term =
+      let rec choose prefix=function
+        | []->None
+        | ((_,_,E.Unary { f=E.Not;x=(E.Binary { f=E.Xor;_ } as xor);_ }) as current)::tail->
+            let common=List.rev_append prefix tail in
+            let leaves=flatten E.Xor xor in
+            let expanded=match leaves with
+              |first::rest->E.unary E.Not first::rest|[]->[] in
+            let terms=List.map(fun leaf->factors(E.binary E.And(expr_of common)leaf))expanded in
+            if List.exists(find_partner all)terms then Some terms
+            else choose(current::prefix)tail
+        | ((_,_,(E.Binary { f=E.Xor;_ } as xor)) as current)::tail->
+            let common=List.rev_append prefix tail in
+            let terms=flatten E.Xor xor
+              |>List.map(fun leaf->factors(E.binary E.And(expr_of common)leaf)) in
+            if List.exists(find_partner all)terms then Some terms
+            else choose(current::prefix)tail
+        | head::tail->choose(head::prefix)tail
+      in choose[]term
+    in
+    let rec loop acc=function
+      | []->List.rev acc
+      | term::rest->(match expand_one terms term with
+        |None->loop(term::acc)rest|Some values->loop(List.rev_append values acc)rest) in
+    loop[]terms
+  in
+  let remove_one target values=
+    let rec loop acc=function
+      | []->None
+      | head::tail when compare_factor head target=0->Some(List.rev_append acc tail)
+      | head::tail->loop(head::acc)tail in loop[]values
+  in
+  let merge_complements terms =
+    let rec find_pair prefix=function
+      | []->None
+      | left::rest->
+          let answer=List.find_map(fun right->
+            List.find_map(fun(base,positive,_ as lit)->
+              let opposite=(base,not positive,
+                if positive then E.unary E.Not base else base) in
+              match remove_one lit left,remove_one opposite right with
+              |Some l,Some r when equal_factors l r->Some(left,right,l)
+              |_ ->None)left)rest in
+          (match answer with Some _ as x->x|None->find_pair(left::prefix)rest)
+    in
+    let rec fixed fuel values = if fuel=0 then values else match find_pair[]values with
+      |None->values|Some(left,right,merged)->
+          let remaining=ref[]and removed_left=ref false and removed_right=ref false in
+          List.iter(fun value->if not !removed_left&&equal_factors value left then removed_left:=true
+            else if not !removed_right&&equal_factors value right then removed_right:=true
+            else remaining:=value::!remaining)values;
+          fixed(fuel-1)(merged::!remaining)
+    in fixed 16 terms
+  in
+  let common_factors left right =
+    let rec loop common l r=match l,r with
+      |a::xs,b::ys->let order=compare_factor a b in
+        if order=0 then loop(a::common)xs ys
+        else if order<0 then loop common xs r else loop common l ys
+      |_ ->List.rev common
+    in loop[]left right
+  in
+  let subtract common values =
+    List.fold_left(fun rest factor->Option.value(remove_one factor rest)~default:rest)values common
+  in
+  let factor_common terms =
+    let rec best_pair best indexed = match indexed with
+      |[]->best
+      |(i,left)::rest->
+        let best=List.fold_left(fun best(j,right)->
+          let common=common_factors left right in
+          if common=[] then best else
+          let lrem=subtract common left and rrem=subtract common right in
+          let payload=E.binary E.Xor(expr_of lrem)(expr_of rrem) in
+          let merged=common@[(payload,true,payload)]|>List.sort compare_factor in
+          let saving=cost(expr_of left)+cost(expr_of right)-cost(expr_of merged) in
+          match best with None when saving>0->Some(saving,i,j,merged)
+            |Some(old,_,_,_)when saving>old->Some(saving,i,j,merged)|_->best)best rest in
+        best_pair best rest
+    in
+    let rec fixed fuel values=if fuel=0 then values else
+      let indexed=List.mapi(fun i value->i,value)values in
+      match best_pair None indexed with None->values|Some(_,i,j,merged)->
+        let remaining=values|>List.mapi(fun k value->k,value)
+          |>List.filter_map(fun(k,value)->if k=i||k=j then None else Some value)in
+        fixed(fuel-1)(merged::remaining)
+    in fixed 24 terms
+  in
+  let terms=flatten E.Xor normalized|>List.map factors|>expand_noise|>cancel
+    |>merge_complements|>cancel|>factor_common|>cancel in
+  let candidate=terms|>List.map expr_of|>balanced E.Xor(zeros width) in
+  if cost candidate>=cost expression then None else
+    let normalization_edges = if E.is_equal rewritten normalized then []
+      else [rewritten,normalized] in
+    let linear_mba_equalities=List.sort_uniq Stdlib.compare(List.rev !bridges)
+      @ normalization_edges @ [ normalized,candidate ] in
+    Some(candidate,linear_mba_equalities,[])
+
 let compound_borrow_candidate cost expression =
   let width = E.sizeof expression and negative_two = Z.sub
       (Z.shift_left Z.one (E.sizeof expression)) (Z.of_int 2) in

@@ -1000,12 +1000,32 @@ let run_passes gt obf =
             | Sexpr.Expr.Ite { c; t; e; _ } -> Sexpr.Expr.ite (visit c) (visit t) (visit e)
             | value -> value
           in
-          let result = match Normalization.complement_offset_candidate size_of_expr rebuilt with
+          let result = match Normalization.arithmetic_mux_candidate size_of_expr rebuilt with
+            | Some (candidate, linear_mba_equalities)
+              when Rewrite.accepts_compositional ~pass:"final-arithmetic-mux"
+                     ~equalities:[] ~linear_mba_equalities rebuilt candidate -> candidate
+            | _ -> rebuilt
+          in
+          let result = match Normalization.disjoint_mask_selector_candidate size_of_expr result with
+            | Some (candidate, linear_mba_equalities, ring_equalities)
+              when Rewrite.accepts_compositional ~pass:"final-disjoint-mask-selector"
+                     ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                     result candidate -> candidate
+            | _ -> result
+          in
+          let result = match Normalization.shannon_davio_linear_candidate size_of_expr result with
+            | Some (candidate, ring_equalities, linear_mba_equalities)
+              when Rewrite.accepts_compositional ~pass:"final-shannon-davio"
+                     ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                     result candidate -> candidate
+            | _ -> result
+          in
+          let result = match Normalization.complement_offset_candidate size_of_expr result with
             | Some (candidate, ring_equalities, linear_mba_equalities)
               when Rewrite.accepts_compositional ~allow_equal_cost:true
                      ~pass:"final-complement-offset" ~equalities:[]
-                     ~ring_equalities ~linear_mba_equalities rebuilt candidate -> candidate
-            | _ -> rebuilt
+                     ~ring_equalities ~linear_mba_equalities result candidate -> candidate
+            | _ -> result
           in
           let result = match result with
             | Sexpr.Expr.Binary { f = Sexpr.Expr.Plus;
@@ -1034,7 +1054,14 @@ let run_passes gt obf =
   g_total_timeout := 0.;
   g_branch_deadline := None;
   g_has_timedout := false;
-  (try best := post_complement !best
+  (try
+     let rounds=ref 0 and changing=ref true in
+     while !rounds<3 && !changing do
+       incr rounds;
+       let before= !best in
+       best:=post_complement !best;
+       changing:=not(Sexpr.Expr.is_equal before !best)
+     done
    with Timeout_exception -> g_has_timedout := was_timed_out);
   g_total_timeout := saved_timeout;
   g_branch_deadline := saved_deadline;

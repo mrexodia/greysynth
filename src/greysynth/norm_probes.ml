@@ -92,10 +92,28 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
     (peepholes constants.eval expression);
   Option.iter (fun (candidate, linear_mba_equalities) ->
       candidates :=
+        { expr=candidate; pass="arithmetic-mux"; equalities=[]; ring_equalities=[];
+          poly_equalities=[]; linear_mba_equalities; semilinear_mba_equalities=[];
+          allow_equal_cost=false } :: !candidates)
+    (arithmetic_mux_candidate cost expression);
+  Option.iter (fun (candidate, linear_mba_equalities, ring_equalities) ->
+      candidates :=
+        { expr=candidate; pass="disjoint-mask-selector"; equalities=[]; ring_equalities;
+          poly_equalities=[]; linear_mba_equalities; semilinear_mba_equalities=[];
+          allow_equal_cost=false } :: !candidates)
+    (disjoint_mask_selector_candidate cost expression);
+  Option.iter (fun (candidate, linear_mba_equalities) ->
+      candidates :=
         { expr=candidate; pass="mask-conjunction"; equalities=[]; ring_equalities=[];
           poly_equalities=[]; linear_mba_equalities; semilinear_mba_equalities=[];
           allow_equal_cost=false } :: !candidates)
     (mask_conjunction_candidate cost expression);
+  Option.iter (fun (candidate, ring_equalities, linear_mba_equalities) ->
+      candidates :=
+        { expr=candidate; pass="shannon-davio"; equalities=[]; ring_equalities;
+          poly_equalities=[]; linear_mba_equalities; semilinear_mba_equalities=[];
+          allow_equal_cost=false } :: !candidates)
+    (shannon_davio_linear_candidate cost expression);
   Option.iter (fun candidate ->
       candidates :=
         { expr = candidate; pass = "ite-mask"; equalities = [];

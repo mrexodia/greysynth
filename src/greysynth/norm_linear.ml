@@ -463,6 +463,62 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
     );
     let boolean_candidates truth =
       let assignments = Array.length target in
+      let recursive_boolean () =
+        let memo = Hashtbl.create 256 and nodes = ref 0 in
+        let key vars values =
+          String.concat "," (List.map string_of_int vars) ^ ":" ^
+          String.init (Array.length values) (fun i -> if values.(i) then '1' else '0')
+        in
+        let choose values = match values with
+          | [] -> zeros width
+          | head::tail -> List.fold_left(fun best value->
+              if cost value<cost best then value else best)head tail
+        in
+        let cofactor pivot values =
+          let size=Array.length values/2 in
+          let low=Array.make size false and high=Array.make size false in
+          for projected=0 to size-1 do
+            let lower=projected land ((1 lsl pivot)-1) in
+            let upper=projected lsr pivot in
+            let base=lower lor (upper lsl (pivot+1)) in
+            low.(projected)<-values.(base);
+            high.(projected)<-values.(base lor (1 lsl pivot))
+          done;low,high
+        in
+        let rec synth vars values =
+          incr nodes;if !nodes mod 128=0 then check_timeout();
+          if !nodes>4096 then raise Too_complex;
+          let memo_key=key vars values in
+          match Hashtbl.find_opt memo memo_key with Some value->value|None->
+          let value =
+            if Array.for_all((=)false)values then zeros width
+            else if Array.for_all((=)true)values then constant width mask
+            else match vars with
+            |[]->if values.(0)then constant width mask else zeros width
+            |_ ->
+              let ranked=List.mapi(fun pivot variable->
+                let low,high=cofactor pivot values in
+                let support table=Array.fold_left(fun n bit->if bit then n+1 else n)0 table in
+                let delta=Array.init(Array.length low)(fun i->low.(i)<>high.(i))in
+                (support low+support high+support delta,pivot,variable,low,high,delta))vars
+                |>List.sort(fun(a,_,_,_,_,_)(b,_,_,_,_,_)->Int.compare a b) in
+              let rec take n=function []->[]|_ when n=0->[]|x::xs->x::take(n-1)xs in
+              take 4 ranked|>List.map(fun(_,pivot,variable,low,high,delta)->
+                let rest=List.mapi(fun i v->i,v)vars|>List.filter_map(fun(i,v)->if i=pivot then None else Some v)in
+                let s0=synth rest low and s1=synth rest high in
+                if Array.for_all((=)false)delta then s0
+                else if Array.for_all((=)true)delta then E.binary E.Xor atoms.(variable)s0
+                else let sd=synth rest delta in
+                  choose[
+                    E.binary E.Or(E.binary E.And atoms.(variable)s1)
+                      (E.binary E.And(E.unary E.Not atoms.(variable))s0);
+                    E.binary E.Xor s0(E.binary E.And atoms.(variable)sd);
+                    E.binary E.Xor s1(E.binary E.And(E.unary E.Not atoms.(variable))sd)])
+              |>choose
+          in Hashtbl.add memo memo_key value;value
+        in
+        synth(List.init count Fun.id)truth
+      in
       let literal assignment index =
         if assignment land (1 lsl index) = 0 then E.unary E.Not atoms.(index)
         else atoms.(index)
@@ -628,11 +684,42 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
             done)
             [ E.Xor; E.Or; E.And ])
           [ 0,1,2,3; 0,2,1,3; 0,3,1,2 ]);
+      let recursive = try [ recursive_boolean () ] with Too_complex -> [] in
       [ combine E.Or (zeros width) minterms;
         combine E.And (constant width mask) clauses;
-        anf ] @ !shannon
+        anf ] @ recursive @ !shannon
       |> List.sort_uniq E.compare
     in
+    if semantic_bitwise && count>=4 && count<=min 8 max_atoms then (
+      let residual=Array.copy target and tails=ref[] in
+      for bit=0 to count-1 do
+        let coefficient=ref None and constant=ref true in
+        for assignment=0 to Array.length residual-1 do
+          if assignment land(1 lsl bit)=0 then
+            let difference=normalize(Z.sub residual.(assignment lor(1 lsl bit))residual.(assignment))in
+            match !coefficient with None->coefficient:=Some difference
+              |Some previous->if not(Z.equal previous difference)then constant:=false
+        done;
+        match !coefficient with
+        |Some coefficient when !constant&&not(Z.equal coefficient Z.zero)->
+            tails:=(coefficient,atoms.(bit))::!tails;
+            for assignment=0 to Array.length residual-1 do
+              if assignment land(1 lsl bit)<>0 then
+                residual.(assignment)<-normalize(Z.sub residual.(assignment)coefficient)
+            done
+        |_ ->()
+      done;
+      let values=Array.to_list residual|>List.sort_uniq Z.compare in
+      match values with
+      |[low;high] when Z.equal(normalize(Z.sub high low))Z.one->
+          let truth=Array.map(Z.equal high)residual in
+          List.iter(fun boolean->offer_linear_sum low((Z.one,boolean)::!tails))
+            (boolean_candidates truth)
+      |[low;high] when Z.equal(normalize(Z.sub low high))Z.one->
+          let truth=Array.map(Z.equal low)residual in
+          List.iter(fun boolean->offer_linear_sum high((Z.one,boolean)::!tails))
+            (boolean_candidates truth)
+      |_ ->());
     let distinct =
       Array.to_list target |> List.sort_uniq Z.compare
     in
@@ -773,7 +860,7 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
           let weighted1 = scale delta1 boolean1 in
           offer (if Z.equal offset1 Z.zero then weighted1
                  else E.binary E.Plus (constant width offset1) weighted1)) !booleans);
-    if semantic_bitwise && count <= min 6 !c_normalization_max_atoms then (
+    if semantic_bitwise && count <= min 8 max_atoms then (
       let zero = Z.zero and one = Z.one
       and minus_one = mask and minus_two = normalize (Z.of_int (-2)) in
       if Z.equal target.(0) zero
@@ -793,7 +880,7 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
                    else E.unary E.Not boolean))
           (boolean_candidates low_truth));
     (match distinct with
-    | [ low; high ] when count <= min 6 !c_normalization_max_atoms ->
+    | [ low; high ] when count <= min 8 max_atoms ->
         let truth = Array.map (Z.equal high) target in
         List.iter
           (fun boolean ->
@@ -817,7 +904,7 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
       | E.Binary { f = E.Mul; x = y; y = E.Cst _; _ } -> obvious_minterm y
       | term -> obvious_minterm term
     in
-    if not !saw_nonlinear && count <= min 6 !c_normalization_max_atoms
+    if not !saw_nonlinear && count <= min 8 max_atoms
        && List.length distinct <= 8
        && (count <= 4 || cost expression >= 300 || obvious_grouped_sum expression) then (
       let grouped =
@@ -1201,6 +1288,72 @@ let linear_candidates ?opaque_atoms ?max_atoms ?semantic_bitwise cost expression
   linear_candidates_with_rings ?opaque_atoms ?max_atoms ?semantic_bitwise
     ~ring_bridges:false ~bitwise_stops:false cost expression
   |> List.map (fun (candidate, _, _) -> candidate)
+
+let arithmetic_mux_candidate cost expression =
+  let rec signed positive result = function
+    |E.Binary { f=E.Plus;x;y;_ }->signed positive(signed positive result x)y
+    |E.Binary { f=E.Minus;x;y;_ }->signed(not positive)(signed positive result x)y
+    |E.Unary { f=E.Minus;x;_ }->signed(not positive)result x
+    |value->(positive,value)::result
+  in
+  let terms=signed true[]expression in
+  if List.length terms<>3 then None else
+  let and_parts=function
+    |E.Binary { f=E.And;x;y;_ }->[x,y;y,x]|_->[] in
+  let positives=List.filter_map(fun(sign,value)->if sign then Some value else None)terms
+  and negatives=List.filter_map(fun(sign,value)->if sign then None else Some value)terms in
+  let answers=List.concat_map(fun base->List.concat_map(fun masked_a->
+    List.concat_map(fun(m,a)->List.concat_map(fun masked_b->
+      and_parts masked_b|>List.filter_map(fun(mm,b)->
+        if E.is_equal m mm&&E.is_equal base b then
+          let candidate=E.binary E.Xor(E.binary E.And(E.binary E.Xor a b)m)b in
+          if cost candidate<cost expression then Some candidate else None
+        else None))negatives)(and_parts masked_a))positives)positives in
+  match answers|>List.sort_uniq E.compare
+    |>List.sort(fun a b->Int.compare(cost a)(cost b))with
+  |candidate::_->Some(candidate,[expression,candidate])|[]->None
+
+let shannon_davio_linear_candidate cost expression =
+  let expression_cost=cost expression in
+  let variable_count=List.length(Sample_evaluator.variables_of_expr expression)in
+  if expression_cost<16 || expression_cost>2048
+     || variable_count<4 || variable_count>8 then None else
+  let rec pure_bitwise=function
+    |E.Var _->true
+    |E.Cst value->Bitvector.is_zeros value||Bitvector.is_fill value
+    |E.Unary { f=E.Not;x;_ }->pure_bitwise x
+    |E.Binary { f=(E.And|E.Or|E.Xor);x;y;_ }->pure_bitwise x&&pure_bitwise y
+    |_ ->false
+  in
+  let direct=linear_candidates_with_rings ~max_atoms:8 ~semantic_bitwise:true cost expression
+    |>List.filter_map(fun(candidate,rings,source)->if cost candidate<expression_cost then
+      Some(candidate,rings,[source,candidate])else None)in
+  let rec signed positive result=function
+    |E.Binary { f=E.Plus;x;y;_ }->signed positive(signed positive result x)y
+    |E.Binary { f=E.Minus;x;y;_ }->signed(not positive)(signed positive result x)y
+    |E.Unary { f=E.Minus;x;_ }->signed(not positive)result x
+    |value->(positive,value)::result
+  in
+  let terms=signed true[]expression in
+  let signed_expr(sign,value)=if sign then value else E.unary E.Minus value in
+  let holdouts=terms|>List.mapi(fun index held->index,held)
+    |>List.filter_map(fun(index,((_,held_body)as held))->
+      if cost held_body>4 then None else
+      let rest=terms|>List.mapi(fun i value->i,value)
+        |>List.filter_map(fun(i,value)->if i=index then None else Some(signed_expr value))in
+      if rest=[] then None else
+      let rest_expression=build_balanced E.Plus rest in
+      linear_candidates_with_rings ~max_atoms:8 ~semantic_bitwise:true cost rest_expression
+      |>List.filter_map(fun(boolean,rings,source)->if not(pure_bitwise boolean)then None else
+        let held_expression=signed_expr held in
+        let candidate=E.binary E.Plus boolean held_expression in
+        if cost candidate>=expression_cost then None else
+        let regrouped=E.binary E.Plus rest_expression held_expression in
+        Some(candidate,(expression,regrouped)::rings,[source,boolean]))
+      |>List.sort(fun(a,_,_)(b,_,_)->Int.compare(cost a)(cost b))
+      |>function head::_->Some head|[]->None)in
+  (direct@holdouts)|>List.sort(fun(a,_,_)(b,_,_)->Int.compare(cost a)(cost b))
+  |>function head::_->Some head|[]->None
 
 let is_semantically_bitwise cost expression =
   let memo = Nodes.create 32 in

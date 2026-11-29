@@ -205,10 +205,28 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         let result = ref rebuilt in
         if not !soft_stopped then
         (try
+        (match arithmetic_mux_candidate cost !result with
+        | Some (candidate, linear_mba_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-arithmetic-mux"
+                 ~equalities:[] ~linear_mba_equalities !result candidate ->
+            result := candidate
+        | _ -> ());
+        (match disjoint_mask_selector_candidate cost !result with
+        | Some (candidate, linear_mba_equalities, ring_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-disjoint-mask-selector"
+                 ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                 !result candidate -> result := candidate
+        | _ -> ());
         (match mask_conjunction_candidate cost !result with
         | Some (candidate, linear_mba_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-mask-conjunction" ~equalities:[]
                  ~linear_mba_equalities !result candidate -> result := candidate
+        | _ -> ());
+        (match shannon_davio_linear_candidate cost !result with
+        | Some (candidate, ring_equalities, linear_mba_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-shannon-davio"
+                 ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                 !result candidate -> result := candidate
         | _ -> ());
         (match ite_mask_candidate cost !result with
         | Some candidate
@@ -896,6 +914,24 @@ let run ?deadline expression =
                      E.ite c t e
                  | _ -> original));
            if Option.is_none early_minterm && not !g_has_timedout then (
+             (match arithmetic_mux_candidate cost !current with
+             | Some (candidate, linear_mba_equalities)
+               when Rewrite.accepts_compositional ~pass:"normalize-arithmetic-mux"
+                      ~equalities:[] ~linear_mba_equalities !current candidate ->
+                 current := candidate
+             | _ -> ());
+             (match disjoint_mask_selector_candidate cost !current with
+             | Some (candidate, linear_mba_equalities, ring_equalities)
+               when Rewrite.accepts_compositional ~pass:"normalize-disjoint-mask-selector"
+                      ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                      !current candidate -> current := candidate
+             | _ -> ());
+             (match shannon_davio_linear_candidate cost !current with
+             | Some (candidate, ring_equalities, linear_mba_equalities)
+               when Rewrite.accepts_compositional ~pass:"normalize-shannon-davio"
+                      ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                      !current candidate -> current := candidate
+             | _ -> ());
              let oracle = if allow_oracle then try_oracle !current else None in
              match oracle with
              | Some candidate -> current := candidate; current := visit ~allow_oracle:false candidate
