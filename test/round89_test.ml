@@ -35,6 +35,13 @@ let () =
   require (R.accepts_compositional ~pass:"round89-selector" ~equalities:[]
     ~linear_mba_equalities:[selector,candidate] selector candidate) "selector proof failed";
   replay selector candidate;
+  let key=E.binary E.Mul a x in
+  let selector4=E.binary E.Xor key
+      (E.binary E.Xor
+         (E.binary E.And (E.unary E.Not mask) (E.binary E.Xor key selected))
+         (E.binary E.And mask b)) in
+  require (Option.is_some (N.bitwise_selector_candidate U.size_of_expr selector4))
+    "four-variable selector candidate missing";
   let factor=E.binary E.Plus (E.binary E.Mul (E.binary E.Minus a b) x)
       (E.binary E.Minus a b) in
   setup factor;
@@ -43,4 +50,9 @@ let () =
   require (R.accepts_compositional ~pass:"round89-factor" ~equalities:[]
     ~ring_equalities:[factor,factored] factor factored) "factor proof failed";
   replay factor factored;
+  let opposite=E.binary E.Plus
+      (E.binary E.Mul (E.binary E.Minus a b) x)
+      (E.binary E.Mul (E.binary E.Minus b a) selected) in
+  require (Option.is_some (N.ring_factor_unit_candidate U.size_of_expr opposite))
+    "opposite-factor pullout missing";
   Printf.printf "round89_test: cofactor, low-bit, negation and selector passed\n"

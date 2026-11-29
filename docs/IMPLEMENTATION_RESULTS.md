@@ -3773,3 +3773,21 @@ Core capabilities records 278/448 exact at `1.5224x`, OSES-inspired 90/190 at
 `2.1374x`, and aggregate-only validation 70/124 at `1.6344x`. No individual
 validation case was inspected. The full cofactor polynomial division and fully
 AC-generalized bilinear extensions remain follow-up work.
+
+## Round-89B opposite factors and extended selectors
+
+Round 89B extends ring factor-unit extraction to opposite factors (`-f` and
+`x-y` versus `y-x`), adds the four-variable complemented-mask selector, and
+retains low-bit extension pushdown and unary negation cleanup. Focused replay
+coverage is in `test/round89_test.ml`; the warning-clean suite passed except for
+one external-backend timing flake, whose isolated test passes. The proof kernel
+is unchanged.
+
+Artifacts are `/tmp/r89b-smoke/out.jsonl`, `/tmp/r89b-v2-core64/out.jsonl`, and
+`/tmp/r89b-v2-core64-score.txt`. Independent replay establishes 660/660 core
+rows with zero refutations, unknowns, errors, or timeouts. Core capabilities
+sets a record 282/448 exact at `1.5185x`; OSES-inspired is 92/190 at `2.1207x`;
+aggregate-only validation sets a record 71/124 at `1.6361x`. Order-three dual
+readouts improves to 10/18 and displaced nonlinear selectors to 7/39. No
+individual validation case was inspected. Full cofactor polynomial division
+and fully AC-generalized bilinear cancellation remain follow-up work.

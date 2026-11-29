@@ -816,6 +816,19 @@ let ring_factor_unit_candidate cost expression =
   if Array.length terms < 2 || Array.length terms > 8 then None
   else
     let signed sign term = if sign then term else E.unary E.Minus term in
+    let is_negated_factor left right =
+      match left, right with
+      | E.Unary { f = E.Minus; x; _ }, other when E.is_equal x other -> true
+      | other, E.Unary { f = E.Minus; x; _ } when E.is_equal x other -> true
+      | E.Binary { f = E.Minus; x = a; y = b; _ },
+        E.Binary { f = E.Minus; x = c; y = d; _ } ->
+          E.is_equal a d && E.is_equal b c
+      | _ -> false
+    in
+    let factor_relation left right =
+      if E.is_equal left right then Some false
+      else if is_negated_factor left right then Some true else None
+    in
     let product = function
       | E.Binary { f = E.Mul; x; y; _ } -> Some (x, y)
       | _ -> None
@@ -841,11 +854,13 @@ let ring_factor_unit_candidate cost expression =
           List.iter (fun (factor, other) ->
               if cost factor >= 3 then
                 for j = 0 to Array.length terms - 1 do
-                  if i <> j && E.is_equal (snd terms.(j)) factor then (
-                    let same_sign = product_sign = fst terms.(j) in
+                  if i <> j then Option.iter (fun flipped ->
+                    let term_sign = if flipped then not (fst terms.(j)) else fst terms.(j) in
+                    let same_sign = product_sign = term_sign in
                     let inside = E.binary (if same_sign then E.Plus else E.Minus)
                         other (constant (E.sizeof expression) Z.one) in
                     offer (signed product_sign (E.binary E.Mul factor inside)) [ i; j ])
+                    (factor_relation factor (snd terms.(j)))
                 done)
             [ left, right; right, left ];
           (match left with
@@ -873,12 +888,13 @@ let ring_factor_unit_candidate cost expression =
                 let pairs = [ left, right, a, b; left, right, b, a;
                               right, left, a, b; right, left, b, a ] in
                 List.iter (fun (factor, l, same_factor, r) ->
-                    if cost factor >= 3 && E.is_equal factor same_factor then
+                    if cost factor >= 3 then Option.iter (fun flipped ->
+                      let other_sign = if flipped then not (fst terms.(j)) else fst terms.(j) in
                       let inside = E.binary
-                          (if fst terms.(i) = fst terms.(j) then E.Plus else E.Minus)
+                          (if fst terms.(i) = other_sign then E.Plus else E.Minus)
                           l r in
                       offer (signed (fst terms.(i)) (E.binary E.Mul factor inside))
-                        [ i; j ]) pairs
+                        [ i; j ]) (factor_relation factor same_factor)) pairs
             | None -> ()
           done
     done;
@@ -907,9 +923,34 @@ let bitwise_selector_candidate cost expression =
         | None -> None)
     | _ -> None
   in
+  let masked = function
+    | E.Binary { f = E.And; x; y; _ } -> [ x, y; y, x ]
+    | _ -> []
+  in
+  let select4 key inner =
+    match inner with
+    | E.Binary { f = E.Xor; x; y; _ } ->
+        let attempts = [ x, y; y, x ] in
+        attempts |> List.concat_map (fun (negative_arm, positive_arm) ->
+          masked negative_arm |> List.concat_map (fun (negative_mask, negative_value) ->
+          masked positive_arm |> List.filter_map (fun (mask, b) ->
+            match negative_mask with
+            | E.Unary { f = E.Not; x = other_mask; _ } when same mask other_mask ->
+                (match xor_other key negative_value with
+                | Some a ->
+                    let candidate = E.binary E.Or
+                        (E.binary E.And negative_mask a)
+                        (E.binary E.And mask (E.binary E.Xor key b)) in
+                    if cost candidate < cost expression then Some candidate else None
+                | None -> None)
+            | _ -> None))) |> List.find_opt (fun _ -> true)
+    | _ -> None
+  in
   match expression with
   | E.Binary { f = E.Xor; x; y; _ } ->
-      (match select x y with Some _ as result -> result | None -> select y x)
+      (match select x y with Some _ as result -> result
+      | None -> (match select y x with Some _ as result -> result
+          | None -> (match select4 x y with Some _ as result -> result | None -> select4 y x)))
   | _ -> None
 
 let mask_bucket_linear_sum_candidate cost expression =
