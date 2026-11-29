@@ -4204,3 +4204,42 @@ validation reaches 41/47 at `1.1022x`; typed32 reaches 26/31 at `1.1258x`.
 Cross-width exact counts differ by one row. Decoded boundary placement remains
 0/8, so the final zero-0%-family target is still unmet. No individual validation
 case was inspected.
+
+## Round-99 factored sums and compact linear MBA decomposition
+
+Round 99 adds compositional half-limb product reconstruction, flattened
+factored XOR-delta recovery, symmetric scaled compound XOR/OR identities,
+complement-unit and signed multi-term `(1+K)` factoring, and a bounded
+three-variable two-term linear-MBA basis search. All producer proofs use ring,
+linear-MBA, or bounded mask obligations; `test/round99_test.ml`, historical
+permutation replay, and the complete warning-clean `DUNE_CONFIG__JOBS=1 make
+test` gate pass. The proof kernel is unchanged.
+
+Ten mandatory development checks hit their requested bounds. The remaining
+`fd5a...` factored three-input carry and `0609...` large multi-term case remain
+unresolved.
+
+Artifacts are `/tmp/r99-smoke/out.jsonl`, `/tmp/r99-v2-core64/out.jsonl`, and
+`/tmp/r99-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Every audited core row
+strictly decreases. Smoke records 62/62 strict, 57/58 exact, at `0.7931x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 348/448 (77.7%) | 448 | 1.3066x |
+| mba-oses-inspired-v2 | 190/190 | 117/190 (61.6%) | 190 | 1.8866x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 380/514 (73.9%) | 514 | 1.4473x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 85/124 (68.5%) | 124 | 1.5010x |
+
+Projected-limb products reaches 38/39, threshold XOR-product triangles 29/39,
+signed wrapping borrow 15/21, interacting convolutions 23/39, dependent
+feedback inverse 32/39, order-three readouts 15/18, and quadratic transvection
+28/39. Core capabilities exceeds its requested 330/448 target at 348, while
+OSES is one row below the requested 118/190. Cyclic controlled exchange measures 0/8 in this
+parallel run, so the zero-0%-family property was not retained. No individual
+validation case was inspected.

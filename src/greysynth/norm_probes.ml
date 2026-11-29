@@ -98,6 +98,13 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
           semilinear_mba_equalities = []; allow_equal_cost = true }
         :: !candidates)
     (ite_mask_candidate cost expression);
+  Option.iter (fun (candidate, equalities, ring_equalities) ->
+      candidates :=
+        { expr = candidate; pass = "limb-product"; equalities; ring_equalities;
+          poly_equalities = []; linear_mba_equalities = [];
+          semilinear_mba_equalities = []; allow_equal_cost = false }
+        :: !candidates)
+    (limb_product_candidate cost expression);
   Option.iter (fun (candidate, linear_mba_equalities, ring_equalities) ->
       candidates :=
         { expr = candidate; pass = "factored-xor-delta"; equalities = [];
@@ -105,6 +112,13 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
           semilinear_mba_equalities = []; allow_equal_cost = false }
         :: !candidates)
     (factored_xor_delta_candidate cost expression);
+  Option.iter (fun (candidate, linear_mba_equalities, ring_equalities) ->
+      candidates :=
+        { expr = candidate; pass = "three-xor-delta"; equalities = [];
+          ring_equalities; poly_equalities = []; linear_mba_equalities;
+          semilinear_mba_equalities = []; allow_equal_cost = false }
+        :: !candidates)
+    (three_xor_delta_candidate cost expression);
   Option.iter (fun (candidate, ring_equalities, linear_mba_equalities) ->
       candidates :=
         { expr = candidate; pass = "compound-borrow"; equalities = [];
@@ -263,6 +277,14 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
             semilinear_mba_equalities = []; allow_equal_cost = false }
           :: !candidates)
       (cofactor_polynomial_factor_candidate cost expression);
+    Option.iter
+      (fun (candidate, linear_mba_equalities, ring_equalities) ->
+        candidates :=
+          { expr = candidate; pass = "complement-unit-factor"; equalities = [];
+            ring_equalities; poly_equalities = []; linear_mba_equalities;
+            semilinear_mba_equalities = []; allow_equal_cost = false }
+          :: !candidates)
+      (complement_unit_factor_candidate cost expression);
     Option.iter
       (fun candidate -> candidates := ring "ring-unit-multiterm" candidate :: !candidates)
       (ring_unit_multiterm_candidate cost expression);

@@ -424,6 +424,43 @@ let rec linear_candidates_with_rings ?(opaque_atoms = [])
     let combine op identity terms =
       match terms with [] -> identity | terms -> build_balanced op terms
     in
+    if count = 3 && cost expression > 6 then (
+      let basis = ref [] in
+      Array.iter (fun atom ->
+          basis := atom :: E.unary E.Not atom :: !basis) atoms;
+      for i = 0 to 2 do
+        for j = i + 1 to 2 do
+          let a = atoms.(i) and b = atoms.(j) in
+          basis := [ E.binary E.And a b; E.binary E.Or a b; E.binary E.Xor a b;
+                     E.binary E.And a (E.unary E.Not b);
+                     E.binary E.And (E.unary E.Not a) b;
+                     E.unary E.Not (E.binary E.And a b);
+                     E.unary E.Not (E.binary E.Or a b);
+                     E.unary E.Not (E.binary E.Xor a b) ] @ !basis
+        done
+      done;
+      let basis = List.sort_uniq E.compare !basis in
+      let vectors = List.map (fun value -> value, table (boolean value)) basis in
+      let agrees operation left right offset =
+        let valid = ref true in
+        for index = 0 to Array.length target - 1 do
+          let value = normalize (Z.add offset (operation left.(index) right.(index))) in
+          if not (Z.equal value target.(index)) then valid := false
+        done;
+        !valid
+      in
+      List.iteri (fun i (left, lv) ->
+        List.iteri (fun j (right, rv) -> if i <= j then (
+          if agrees Z.add lv rv Z.zero then offer (E.binary E.Plus left right);
+          if agrees Z.sub lv rv Z.zero then offer (E.binary E.Minus left right);
+          if agrees (fun a b -> Z.neg (Z.add a b)) lv rv Z.zero then
+            offer (E.unary E.Minus (E.binary E.Plus left right));
+          if agrees Z.add lv rv Z.one then
+            offer (E.binary E.Plus (constant width Z.one) (E.binary E.Plus left right));
+          if agrees Z.add lv rv (Z.neg Z.one) then
+            offer (E.binary E.Minus (E.binary E.Plus left right) (constant width Z.one))
+        )) vectors) vectors
+    );
     let boolean_candidates truth =
       let assignments = Array.length target in
       let literal assignment index =

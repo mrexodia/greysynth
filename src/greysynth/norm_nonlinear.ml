@@ -756,7 +756,67 @@ let ite_mask_candidate cost expression =
       if cost candidate <= cost expression then Some candidate else None
   | _ -> None
 
-let factored_xor_delta_candidate cost expression =
+let limb_product_candidate cost expression =
+  let width = E.sizeof expression in
+  if width land 1 <> 0 then None else
+  let half = width / 2 and low_mask = Z.pred (Z.shift_left Z.one (width / 2)) in
+  let rec lift_low = function
+    | E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ } when hi = half - 1 -> Some base
+    | E.Unary { f; x; _ } -> Option.map (E.unary f) (lift_low x)
+    | E.Binary { f = (E.And | E.Or | E.Xor as op); x; y; _ } ->
+        Option.bind (lift_low x) (fun x -> Option.map (fun y -> E.binary op x y) (lift_low y))
+    | _ -> None
+  in
+  let masked expected = function
+    | E.Binary { f = E.And; x; y; _ } ->
+        (match x, y with
+        | E.Cst mask, base when Z.equal (Bitvector.value_of mask) expected -> Some base
+        | base, E.Cst mask when Z.equal (Bitvector.value_of mask) expected -> Some base
+        | _ -> None)
+    | _ -> None
+  in
+  let low node = match node with
+    | E.Unary { f = E.Uext extension; x; _ } when extension = half -> lift_low x
+    | _ -> masked low_mask node
+  and high node =
+    masked (Z.logand (Z.lognot low_mask) (Z.pred (Z.shift_left Z.one width))) node
+  and factors = function E.Binary { f = E.Mul; x; y; _ } -> [x,y; y,x] | _ -> [] in
+  match expression with
+  | E.Binary { f = E.Plus; x; y; _ } ->
+      let answers = ref [] in
+      let offer lo_a b lo_b hi_a =
+        match low lo_a, low lo_b, high hi_a with
+        | Some a, Some same_b, Some same_a when E.is_equal a same_a && E.is_equal b same_b ->
+            let candidate = E.binary E.Mul a b in
+            if cost candidate < cost expression then
+              let hi_b = E.binary E.And
+                  (constant width (Z.logand (Z.lognot low_mask)
+                     (Z.pred (Z.shift_left Z.one width)))) b in
+              let expanded_a = E.binary E.Plus lo_a hi_a
+              and expanded_b = E.binary E.Plus lo_b hi_b in
+              let loab = E.binary E.Mul lo_a b
+              and hiab = E.binary E.Mul hi_a b
+              and hialob = E.binary E.Mul hi_a lo_b
+              and hiahib = E.binary E.Mul hi_a hi_b in
+              let zero_bridge = E.binary E.Mul (zeros width) (E.binary E.Plus a b) in
+              answers := (candidate,
+                [ a, expanded_a; b, expanded_b; hiahib, zero_bridge ],
+                [ expression, E.binary E.Plus loab hialob;
+                  E.binary E.Mul expanded_a b, E.binary E.Plus loab hiab;
+                  E.binary E.Mul hi_a expanded_b, E.binary E.Plus hialob hiahib;
+                  zero_bridge, zeros width;
+                  E.binary E.Plus hialob (zeros width), hialob ]) :: !answers
+        | _ -> ()
+      in
+      List.iter (fun (lo_a, b) -> List.iter (fun (lo_b, hi_a) ->
+          offer lo_a b lo_b hi_a) (factors y)) (factors x);
+      List.iter (fun (lo_a, b) -> List.iter (fun (lo_b, hi_a) ->
+          offer lo_a b lo_b hi_a) (factors x)) (factors y);
+      !answers |> List.sort (fun (a,_,_) (b,_,_) -> Int.compare (cost a) (cost b))
+      |> List.find_opt (fun _ -> true)
+  | _ -> None
+
+let rec factored_xor_delta_candidate cost expression =
   let width = E.sizeof expression in
   let parse_scaled expected = function
     | E.Binary { f = E.Mul; x; y; _ } ->
@@ -783,7 +843,8 @@ let factored_xor_delta_candidate cost expression =
   match parsed with
   | Some (e1, correction, (x, y), swapped) ->
       let sum = E.binary E.Plus x y and candidate = E.binary E.Xor x y in
-      if cost candidate >= cost expression then None else
+      if cost candidate >= cost expression || not (Rewrite.samples_agree e1 sum)
+      then None else
       let canonical = match expression with
         | E.Binary { f = E.Plus; _ } ->
             if swapped then E.binary E.Plus correction sum else E.binary E.Plus sum correction
@@ -802,22 +863,97 @@ let factored_xor_delta_candidate cost expression =
                 [ e1, expanded; expanded, sum ])
       | None ->
           Some (candidate, [ e1, sum; canonical, candidate ], []))
-  | None -> None
+  | None ->
+      let rec flatten sign node result = match node with
+        | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)
+        | E.Binary { f = E.Minus; x; y; _ } ->
+            flatten (not sign) y (flatten sign x result)
+        | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) x result
+        | term -> (sign, term) :: result
+      in
+      let terms = flatten true expression [] |> List.rev |> Array.of_list in
+      if Array.length terms <= 2 || Array.length terms > 12 then None else
+      let answer = ref None in
+      for i = 0 to Array.length terms - 1 do
+        for j = 0 to Array.length terms - 1 do
+          if i <> j && fst terms.(i) && Option.is_none !answer then
+            let correction_sign, correction = terms.(j) in
+            let pair = if correction_sign then E.binary E.Plus (snd terms.(i)) correction
+              else E.binary E.Minus (snd terms.(i)) correction in
+            match factored_xor_delta_candidate cost pair with
+            | Some (replacement, linear, rings) ->
+                let used = [ i; j ] in
+                let remainder = ref [] in
+                Array.iteri (fun n (sign, term) -> if not (List.mem n used) then
+                  remainder := (if sign then term else E.unary E.Minus term) :: !remainder) terms;
+                let sum first rest = List.fold_left (E.binary E.Plus) first (List.rev rest) in
+                let grouped = sum pair !remainder and candidate = sum replacement !remainder in
+                if cost candidate < cost expression then
+                  answer := Some (candidate, linear, (expression, grouped) :: rings)
+            | None -> ()
+        done
+      done;
+      !answer
+
+let three_xor_delta_candidate cost expression =
+  let width = E.sizeof expression in
+  let and_parts = function E.Binary { f = E.And; x; y; _ } -> [x,y; y,x] | _ -> []
+  and or_parts = function E.Binary { f = E.Or; x; y; _ } -> [x,y; y,x] | _ -> [] in
+  match expression with
+  | E.Binary { f = E.Minus; x = sum; y = E.Binary { f = E.Mul; x; y; _ }; _ } ->
+      let majority = if is_number (Z.of_int 2) x then Some y
+        else if is_number (Z.of_int 2) y then Some x else None in
+      (match majority with
+      | None -> None
+      | Some majority ->
+          let triples = ref [] in
+          List.iter (fun (first, second) ->
+            List.iter (fun (y,z) ->
+              List.iter (fun (x, yz) ->
+                List.iter (fun (yy,zz) ->
+                  if (E.is_equal y yy && E.is_equal z zz)
+                     || (E.is_equal y zz && E.is_equal z yy)
+                  then triples := (x,y,z) :: !triples) (or_parts yz))
+                (and_parts first)) (and_parts second)) (or_parts majority);
+          !triples |> List.filter_map (fun (x,y,z) ->
+            let expanded = E.binary E.Plus x (E.binary E.Plus y z) in
+            if not (Rewrite.samples_agree sum expanded) then None else
+            let canonical = E.binary E.Minus expanded
+                (E.binary E.Mul (constant width (Z.of_int 2)) majority) in
+            let candidate = E.binary E.Xor x (E.binary E.Xor y z) in
+            if cost candidate < cost expression then
+              Some (candidate, [ canonical, candidate ], [ sum, expanded ])
+            else None) |> List.sort (fun (a,_,_) (b,_,_) -> Int.compare (cost a) (cost b))
+          |> List.find_opt (fun _ -> true))
+  | _ -> None
 
 let compound_borrow_candidate cost expression =
+  let width = E.sizeof expression and negative_two = Z.sub
+      (Z.shift_left Z.one (E.sizeof expression)) (Z.of_int 2) in
   let rec flatten sign node result = match node with
     | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)
-    | E.Binary { f = E.Minus; x; y; _ } ->
-        flatten (not sign) y (flatten sign x result)
+    | E.Binary { f = E.Minus; x; y; _ } -> flatten (not sign) y (flatten sign x result)
     | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) x result
     | term -> (sign, term) :: result
   in
   let terms = flatten true expression [] |> List.rev |> Array.of_list in
+  let parse sign term = match term with
+    | E.Binary { f = E.And; x; y; _ } -> Some (`Or, sign, x, y)
+    | E.Binary { f = E.Mul; x; y; _ } ->
+        let check coefficient body = match constant_value coefficient, body with
+          | Some value, E.Binary { f = E.And; x; y; _ } ->
+              let value = Bitvector.value_of value in
+              if Z.equal value (Z.of_int 2) then Some (`Xor, sign, x, y)
+              else if Z.equal value negative_two then Some (`Xor, not sign, x, y)
+              else None
+          | _ -> None
+        in (match check x y with Some _ as result -> result | None -> check y x)
+    | _ -> None
+  in
   let answer = ref None in
   for i = 0 to Array.length terms - 1 do
-    match terms.(i) with
-    | and_sign, E.Binary { f = E.And; x = a; y = b; _ }
-      when Option.is_none !answer ->
+    match parse (fst terms.(i)) (snd terms.(i)) with
+    | Some (kind, positive, a, b) when Option.is_none !answer ->
         let used = Array.make (Array.length terms) false in used.(i) <- true;
         let consume sign node =
           let wanted = flatten sign node [] in
@@ -830,25 +966,25 @@ let compound_borrow_candidate cost expression =
             done;
             Option.fold ~none:false ~some:(fun j -> used.(j) <- true; true) !found) wanted
         in
-        let opposite = not and_sign in
+        let opposite = not positive in
         if consume opposite a && consume opposite b then (
-          let pair_lhs = E.binary E.Plus
-              (if and_sign then E.binary E.And a b else E.unary E.Minus (E.binary E.And a b))
-              (E.binary E.Plus (if opposite then a else E.unary E.Minus a)
-                 (if opposite then b else E.unary E.Minus b)) in
-          let pair_rhs = if and_sign then E.unary E.Minus (E.binary E.Or a b)
-            else E.binary E.Or a b in
-          let lhs_values = ref [ pair_lhs ] and result_values = ref [ pair_rhs ] in
-          Array.iteri (fun index (sign, term) -> if not used.(index) then (
-            let value = if sign then term else E.unary E.Minus term in
-            lhs_values := value :: !lhs_values; result_values := value :: !result_values)) terms;
-          let sum values = match List.rev values with
-            | head :: tail -> List.fold_left (E.binary E.Plus) head tail
-            | [] -> assert false in
-          let grouped = sum !lhs_values and candidate = sum !result_values in
+          let signed sign value = if sign then value else E.unary E.Minus value in
+          let pair_lhs = E.binary E.Plus (signed (fst terms.(i)) (snd terms.(i)))
+              (E.binary E.Plus (signed opposite a) (signed opposite b)) in
+          let body = E.binary (if kind = `Or then E.Or else E.Xor) a b in
+          let pair_rhs = signed (not positive) body in
+          let remainder = ref [] in
+          Array.iteri (fun index (sign, term) -> if not used.(index) then
+            remainder := signed sign term :: !remainder) terms;
+          let rest = match List.rev !remainder with
+            | [] -> zeros width
+            | head :: tail -> List.fold_left (E.binary E.Plus) head tail in
+          let grouped = E.binary E.Plus pair_lhs rest
+          and with_rhs = E.binary E.Plus pair_rhs rest in
+          let candidate = if E.is_equal rest (zeros width) then pair_rhs else with_rhs in
           if cost candidate < cost expression then
-            answer := Some (candidate, [ expression, grouped ], [ pair_lhs, pair_rhs ])
-        )
+            answer := Some (candidate,
+              [ expression, grouped; with_rhs, candidate ], [ pair_lhs, pair_rhs ]))
     | _ -> ()
   done;
   !answer
@@ -1134,6 +1270,27 @@ let ring_factor_unit_candidate cost expression =
     |> List.sort (fun left right -> Int.compare (cost left) (cost right))
     |> List.find_opt (fun _ -> true)
 
+let complement_unit_factor_candidate cost expression =
+  let product = function
+    | E.Binary { f = E.Mul; x; y; _ } -> [x,y; y,x] | _ -> [] in
+  let parse_sum = function
+    | E.Binary { f = E.Plus; x; y; _ } -> [x,y; y,x]
+    | _ -> [] in
+  match expression with
+  | E.Unary { f = E.Minus; x = sum; _ } ->
+      parse_sum sum |> List.filter_map (fun (prod, unit) ->
+        product prod |> List.find_map (fun (a,b) ->
+          if E.is_equal b unit then
+            let positive = E.binary E.Plus a (constant (E.sizeof expression) Z.one) in
+            let negative = E.unary E.Minus positive in
+            let candidate = E.binary E.Mul (E.unary E.Not a) b in
+            if cost candidate < cost expression then
+              Some (candidate, [ E.unary E.Not a, negative ],
+                    [ expression, E.binary E.Mul negative b ])
+            else None
+          else None)) |> List.find_opt (fun _ -> true)
+  | _ -> None
+
 let ring_unit_multiterm_candidate cost expression =
   let rec flatten sign node result = match node with
     | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)
@@ -1149,7 +1306,7 @@ let ring_unit_multiterm_candidate cost expression =
     | _ -> None in
   let answer = ref None in
   Array.iteri (fun i (sign_kb, kb) -> products kb |> List.iter (fun (k,b) ->
-    Array.iteri (fun j (sign_oa, oa) -> if i<>j && sign_kb=sign_oa then
+    Array.iteri (fun j (sign_oa, oa) -> if i<>j then
       products oa |> List.iter (fun (one_k,a) -> match one_plus one_k with
         | Some same_k when E.is_equal same_k k ->
             let used = Array.make (Array.length terms) false in used.(i)<-true;used.(j)<-true;
@@ -1159,9 +1316,9 @@ let ring_unit_multiterm_candidate cost expression =
               Array.iteri(fun n (s,t)->if not used.(n)&&s=wanted_sign&&E.is_equal t wanted&&Option.is_none !found then found:=Some n)terms;
               Option.fold~none:false~some:(fun n->used.(n)<-true;true)!found) pieces in
             if ok then (
-              let body=E.binary E.Plus a b in
+              let body=E.binary (if sign_kb = sign_oa then E.Plus else E.Minus) a b in
               let factored=E.binary E.Mul one_k body in
-              let values=ref[if sign_kb then factored else E.unary E.Minus factored] in
+              let values=ref[if sign_oa then factored else E.unary E.Minus factored] in
               Array.iteri(fun n(s,t)->if not used.(n)then values:=(if s then t else E.unary E.Minus t)::!values)terms;
               let candidate=match List.rev !values with h::t->List.fold_left(E.binary E.Plus)h t|[]->assert false in
               if cost candidate<cost expression then answer:=Some candidate)

@@ -212,9 +212,20 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  ~linear_mba_equalities:[ !result, candidate ] !result candidate ->
             result := candidate
         | _ -> ());
+        (match limb_product_candidate cost !result with
+        | Some (candidate, equalities, ring_equalities)
+          when Rewrite.accepts_compositional ~timeout:0.5 ~pass:"dag-limb-product"
+                 ~equalities ~ring_equalities !result candidate -> result := candidate
+        | _ -> ());
         (match factored_xor_delta_candidate cost !result with
         | Some (candidate, linear_mba_equalities, ring_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-factored-xor-delta"
+                 ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                 !result candidate -> result := candidate
+        | _ -> ());
+        (match three_xor_delta_candidate cost !result with
+        | Some (candidate, linear_mba_equalities, ring_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-three-xor-delta"
                  ~equalities:[] ~linear_mba_equalities ~ring_equalities
                  !result candidate -> result := candidate
         | _ -> ());
@@ -554,6 +565,12 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                      ~equalities ~ring_equalities !result candidate ->
                 result := candidate
             | _ -> ())
+        | _ -> ());
+        (match complement_unit_factor_candidate cost !result with
+        | Some (candidate, linear_mba_equalities, ring_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-complement-unit-factor"
+                 ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                 !result candidate -> result := candidate
         | _ -> ());
         (match ring_unit_multiterm_candidate cost !result with
         | Some candidate
