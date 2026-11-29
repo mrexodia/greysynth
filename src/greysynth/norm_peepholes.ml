@@ -84,17 +84,38 @@ let rec low_zero_mask_proof ?(depth = 6) node bits =
         Option.bind (next x) (fun edges ->
             finish edges (E.unary E.Minus (masked x)))
     | E.Binary { f = E.Mul; x; y; _ } ->
-        if low_zero_bits x >= bits then
-          Option.bind (next x) (fun edges ->
-              let value = E.binary E.Mul (masked x) y in
-              let commuted = E.binary E.Mul y (masked x) in
-              Some (edges @ [ value, masked commuted; masked commuted, masked node ]))
-        else if low_zero_bits y >= bits then
-          Option.bind (next y) (fun edges ->
-              let value = E.binary E.Mul x (masked y) in
-              let commuted = E.binary E.Mul (masked y) x in
-              Some (edges @ [ value, masked commuted; masked commuted, masked node ]))
-        else None
+        let rec factors result = function
+          | E.Binary { f = E.Mul; x; y; _ } -> factors (factors result x) y
+          | value -> value :: result
+        in
+        let values = factors [] node in
+        let constant_factor = List.find_opt (function
+          | E.Cst value ->
+              let value = Bitvector.value_of value in
+              Z.equal value Z.zero || Z.trailing_zeros value >= bits
+          | _ -> false) values
+        in
+        (match constant_factor with
+        | Some _ ->
+            if low_zero_bits x >= bits then
+              Option.bind (next x) (fun edges ->
+                  let value = E.binary E.Mul (masked x) y in
+                  let commuted = E.binary E.Mul y (masked x) in
+                  Some (edges @ [ value, masked commuted; masked commuted, masked node ]))
+            else Option.bind (next y) (fun edges ->
+                let value = E.binary E.Mul x (masked y) in
+                let commuted = E.binary E.Mul (masked y) x in
+                Some (edges @ [ value, masked commuted; masked commuted, masked node ]))
+        | None ->
+            if low_zero_bits x >= bits then
+              Option.bind (next x) (fun edges ->
+                  let value = E.binary E.Mul (masked x) y in
+                  Some (edges @ [ value, masked value ]))
+            else if low_zero_bits y >= bits then
+              Option.bind (next y) (fun edges ->
+                  let value = E.binary E.Mul x (masked y) in
+                  Some (edges @ [ value, masked value ]))
+            else None)
     | E.Binary { f = E.Minus; x; y; _ } ->
         let delta shared = function
           | E.Binary { f = E.Xor; x = first; y = second; _ } ->
@@ -167,19 +188,19 @@ let low_zero_algebra_candidate cost expression =
                 x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ }
       when E.sizeof base = width && extension = width - hi - 1 ->
         prove base (hi + 1) extension
-    | E.Binary { f = E.And; x; y; _ } ->
+    | E.Binary { f = E.And; x; y; _ }
+      when (match right with E.Binary { f = (E.Plus | E.Minus); _ } -> true | _ -> false) ->
         let parts = match x, y with
           | base, E.Cst mask | E.Cst mask, base -> Some (base, mask)
-          | _ -> None
-        in
+          | _ -> None in
         (match parts with
-        | Some (base, mask) when E.sizeof base = width ->
+        | Some (base, mask) ->
             let value = Bitvector.value_of mask in
             if Z.sign value > 0 && Z.popcount (Z.succ value) = 1 then
               let split = Z.trailing_zeros (Z.succ value) in
               prove base split (width - split)
             else None
-        | _ -> None)
+        | None -> None)
     | _ -> None
   in
   let nilpotent left right =
@@ -300,13 +321,48 @@ let low_zero_algebra_candidate cost expression =
                  raw_delta
             then Some ((if swapped then E.binary E.Mul normalized_delta base
                         else E.binary E.Mul base normalized_delta), delta_edges, ac_rings)
-            else (match truncated_product x y false with
-              | Some (candidate, edges, rings) ->
-                  Some (candidate, delta_edges @ edges, ac_rings @ rings)
-              | None -> (match truncated_product y x true with
-                  | Some (candidate, edges, rings) ->
-                      Some (candidate, delta_edges @ edges, ac_rings @ rings)
-                  | None -> None))
+            else
+              let low_slice = function
+                | E.Binary { f = E.And; x; y; _ } as original ->
+                    let parts = match x, y with
+                      | base, E.Cst mask | E.Cst mask, base -> Some (base, mask)
+                      | _ -> None in
+                    (match parts with
+                    | Some (base, mask) ->
+                        let value = Bitvector.value_of mask in
+                        if Z.sign value > 0 && Z.popcount (Z.succ value) = 1 then
+                          let bits = Z.trailing_zeros (Z.succ value) in
+                          if bits > 0 && bits < width then
+                            Some (original, E.unary (E.Uext (width - bits))
+                              (E.restrict ~lo:0 ~hi:(bits - 1) base))
+                          else None
+                        else None
+                    | None -> None)
+                | _ -> None
+              in
+              let try_truncated left right swapped =
+                match truncated_product left right swapped with
+                | Some (candidate, edges, rings) ->
+                    Some (candidate, delta_edges @ edges, ac_rings @ rings)
+                | None -> None
+              in
+              (match try_truncated x y false with
+              | Some _ as result -> result
+              | None -> (match try_truncated y x true with
+                  | Some _ as result -> result
+                  | None ->
+                      let try_low factor other swapped = match low_slice factor with
+                        | Some (original, canonical) ->
+                            (match truncated_product canonical other swapped with
+                            | Some (candidate, edges, rings) ->
+                                Some (candidate, (original, canonical) :: delta_edges @ edges,
+                                      ac_rings @ rings)
+                            | None -> None)
+                        | None -> None
+                      in
+                      (match try_low x y false with
+                      | Some _ as result -> result
+                      | None -> try_low y x true)))
         | _ -> None
     in
     let prove top_product ap u a bp v b term_a term_b swapped =

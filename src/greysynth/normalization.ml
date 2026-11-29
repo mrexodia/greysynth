@@ -493,7 +493,9 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  !result candidate -> result := candidate
         | _ -> ());
         (match !result with
-        | E.Binary { f = (E.Mul | E.Minus); _ } when cost !result <= 16_384 ->
+        | E.Binary { f = operation; _ }
+          when (operation = E.Mul && cost !result <= 2048)
+               || (operation = E.Minus && cost !result <= 4096) ->
             (match low_zero_algebra_candidate cost !result with
             | Some (candidate, equalities, ring_equalities)
               when Rewrite.accepts_compositional ~timeout:2.0 ~allow_equal_cost:true
@@ -502,14 +504,6 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                 result := candidate
             | _ -> ())
         | _ -> ());
-        if !cofactor_calls < 24 then
-          (match cofactor_polynomial_factor_candidate cost !result with
-          | Some (candidate, linear_mba_equalities, ring_equalities) ->
-              incr cofactor_calls;
-              if Rewrite.accepts_compositional ~pass:"dag-cofactor-factor"
-                   ~equalities:[] ~linear_mba_equalities ~ring_equalities
-                   !result candidate then result := candidate
-          | None -> ());
         (match !result with
         | E.Binary { f = (E.Plus | E.Minus); _ } when cost !result <= 512 ->
             (match ring_factor_unit_candidate cost !result with
@@ -532,6 +526,16 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                 then result := candidate
             | None -> ())
         | _ -> ());
+        if not minimal && expression_cost <= 16_384 && cost !result >= 20
+           && !cofactor_calls < 8 then
+          (match cofactor_polynomial_factor_candidate cost !result with
+          | Some (candidate, linear_mba_equalities, ring_equalities)
+            when cost candidate <= cost !result - 4 ->
+              incr cofactor_calls;
+              if Rewrite.accepts_compositional ~pass:"dag-cofactor-factor"
+                   ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                   !result candidate then result := candidate
+          | _ -> ());
         (match !result with
         | E.Binary { f = (E.Plus | E.Minus); _ }
           when cost !result <= 512 && !boolean_pair_calls < 32 ->

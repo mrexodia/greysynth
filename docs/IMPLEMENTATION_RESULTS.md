@@ -3862,3 +3862,41 @@ to `11.039x`; correlated divided difference records its first exact hit at 1/8.
 Order-three dual readouts reaches 9/18, and quadratic transvection readouts
 25/39. Aggregate-only validation is 67/124 at `1.6865x`; no individual
 validation case was inspected.
+
+## Round-91B bounded regression repair
+
+Round 91B removes generic masked-`And` handling from truncated-product cleanup,
+restores the multiplication mask proof shape requested by the audit, and limits
+DAG low-zero processing to cost 2,048 for multiplication and 4,096 for bilinear
+subtraction. Low-mask cofactors remain available only inside the bilinear
+correction matcher, avoiding interference with projected-limb factoring.
+Cofactor factoring now runs after ring-factor and partial-linear cleanup, with
+an eight-call cap, minimum cost 20, original-expression guard 16,384, and a
+minimum four-node reduction. Nested constant-factor mask proofs retain their
+special compositional decomposition so crossed-radix identities replay.
+`DUNE_CONFIG__JOBS=1 make test` passes; the proof kernel is unchanged.
+
+All requested focused rows establish: crossed-radix cases reach 11 and 12,
+cofactor division reaches 26, and projected-limb regressions return to 14 and
+12. Artifacts are `/tmp/r91b-smoke/out.jsonl`, `/tmp/r91b-v2-core64/out.jsonl`,
+and `/tmp/r91b-v2-core64-score.txt`. Independent replay establishes all 722
+rows with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.8055x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 283/448 (63.2%) | 440 | 1.5059x |
+| mba-oses-inspired-v2 | 190/190 | 94/190 (49.5%) | 190 | 2.0424x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 306/514 (59.5%) | 506 | 1.6496x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 71/124 (57.3%) | 124 | 1.6462x |
+
+Projected-limb products returns to 24/39 and dependent-feedback inverse to
+23/39. Quadratic transvection readouts reaches 26/39, while crossed-radix holds
+5/18 exact. The requested 285/448 core and 72/124 validation thresholds were
+missed by two and one rows respectively; no individual validation case was
+inspected.
