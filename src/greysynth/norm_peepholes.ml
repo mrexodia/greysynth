@@ -723,6 +723,25 @@ let rec peepholes evaluate expression =
           in
           add @ add_with_carry @ sub @ sub_with_borrow
       in
+      let boolean_factoring () =
+        let factor outer inner rebuild =
+          if f <> outer then []
+          else match x, y with
+            | E.Binary { f = left_op; x = a1; y = a2; _ },
+              E.Binary { f = right_op; x = b1; y = b2; _ }
+              when left_op = inner && right_op = inner ->
+                [ a1, a2, b1, b2; a1, a2, b2, b1;
+                  a2, a1, b1, b2; a2, a1, b2, b1 ]
+                |> List.filter_map (fun (mask1, other1, mask2, other2) ->
+                       if same mask1 mask2 then
+                         Some (E.binary rebuild mask1 (E.binary outer other1 other2))
+                       else None)
+            | _ -> []
+        in
+        factor E.Xor E.And E.And @ factor E.Or E.And E.And
+        @ factor E.And E.Or E.Or
+      in
+      let boolean_factoring_candidates = boolean_factoring () in
       let shifted_uext_packing () =
         if f <> E.Or && f <> E.Xor && f <> E.Plus then []
         else
@@ -1510,7 +1529,8 @@ let rec peepholes evaluate expression =
                 | _ -> [])
         | _ -> []
       in
-      folded @ xor_delta () @ parity_xor () @ bitwise_concat_factoring () @ limb_recombination ()
+      folded @ xor_delta () @ parity_xor () @ boolean_factoring_candidates
+      @ bitwise_concat_factoring () @ limb_recombination ()
       @ shifted_uext_packing () @ wrap_extend ()
       @ signed_division () @ ite_cancellation ()
       @ split_limb_equality () @ split_limb_comparison () @ associated_boolean_sum ()

@@ -3647,3 +3647,40 @@ products improving to 25/39. OSES skew-cube product differences recovers from
 products at 0/18 and order-three dual readouts at 6/18. Aggregate-only
 validation improves from 64/124 to 68/124 at `1.8440x`; no individual
 validation case was inspected.
+
+## Round-87 Boolean/ring factoring and AC-ordered radix
+
+Round 87 adds universal common-mask Boolean factoring across all operand
+commutations and a zero-SMT ring factor-unit pass for product-plus-factor,
+composite additive factors, and shared product factors. Crossed-radix cleanup
+now performs canonical AC normalization in the existing fixed-point sequence
+before subsequent low-zero passes, while the low-zero producer directly handles
+truncated correction factors and commuted products. Equal-cost low-zero DAG
+steps are disabled; this removes an incomplete replay observed with the early AC
+variant while retaining strict root cancellation. `test/round87_test.ml` covers
+all three groups with independent replay, and the complete warning-clean suite
+passes under `DUNE_CONFIG__JOBS=1 make test`. The proof kernel is unchanged.
+
+Artifacts are `/tmp/r87-smoke/out.jsonl`, `/tmp/r87-v2-core64/out.jsonl`, and
+`/tmp/r87-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke remains 62/62
+strict, 57/58 exact, at `0.8032x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 264/448 (58.9%) | 440 | 1.5584x |
+| mba-oses-inspired-v2 | 190/190 | 79/190 (41.6%) | 190 | 2.7230x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 278/514 (54.1%) | 506 | 1.8440x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 65/124 (52.4%) | 124 | 1.8243x |
+
+Crossed-radix phase products records its first exact hits, improving from 0/18
+at `25.866x` to 2/18 at `19.306x`. Displaced nonlinear selectors improves from
+5/39 to 7/39, and threshold XOR-product triangles from 9/39 to 11/39. The
+parallel panel exact counts remain below Round 86's best measurement, while all
+rows establish and strict counts are unchanged. Aggregate-only validation is
+65/124 at `1.8243x`; no individual validation case was inspected.

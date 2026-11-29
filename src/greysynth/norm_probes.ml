@@ -193,6 +193,9 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
             semilinear_mba_equalities = []; allow_equal_cost = false } :: !candidates)
       (reduce_univariate_null_polynomial cost expression);
     Option.iter
+      (fun candidate -> candidates := ring "ring-factor-unit" candidate :: !candidates)
+      (ring_factor_unit_candidate cost expression);
+    Option.iter
       (fun candidate -> candidates := ring "ring-polynomial" candidate :: !candidates)
       (if cost expression >= 256 then
          ring_polynomial_candidate ~max_operations:100_000

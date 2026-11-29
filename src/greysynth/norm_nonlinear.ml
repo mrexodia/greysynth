@@ -802,6 +802,90 @@ let boolean_pair_sum_candidate cost expression =
       else Some (candidate, List.rev !linear_mba_equalities,
                  [ expression, grouped_sum ]))
 
+let ring_factor_unit_candidate cost expression =
+  let rec flatten sign node result =
+    if List.length result > 8 then result
+    else match node with
+      | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)
+      | E.Binary { f = E.Minus; x; y; _ } ->
+          flatten (not sign) y (flatten sign x result)
+      | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) x result
+      | term -> (sign, term) :: result
+  in
+  let terms = flatten true expression [] |> List.rev |> Array.of_list in
+  if Array.length terms < 2 || Array.length terms > 8 then None
+  else
+    let signed sign term = if sign then term else E.unary E.Minus term in
+    let product = function
+      | E.Binary { f = E.Mul; x; y; _ } -> Some (x, y)
+      | _ -> None
+    in
+    let sum_with replacement removed =
+      let values = ref [ replacement ] in
+      Array.iteri (fun index (sign, term) ->
+          if not (List.mem index removed) then values := signed sign term :: !values) terms;
+      match List.rev !values with
+      | head :: tail -> List.fold_left (E.binary E.Plus) head tail
+      | [] -> assert false
+    in
+    let candidates = ref [] in
+    let offer replacement removed =
+      let candidate = sum_with replacement removed in
+      if cost candidate < cost expression then candidates := candidate :: !candidates
+    in
+    for i = 0 to Array.length terms - 1 do
+      match product (snd terms.(i)) with
+      | None -> ()
+      | Some (left, right) ->
+          let product_sign = fst terms.(i) in
+          List.iter (fun (factor, other) ->
+              if cost factor >= 3 then
+                for j = 0 to Array.length terms - 1 do
+                  if i <> j && E.is_equal (snd terms.(j)) factor then (
+                    let same_sign = product_sign = fst terms.(j) in
+                    let inside = E.binary (if same_sign then E.Plus else E.Minus)
+                        other (constant (E.sizeof expression) Z.one) in
+                    offer (signed product_sign (E.binary E.Mul factor inside)) [ i; j ])
+                done)
+            [ left, right; right, left ];
+          (match left with
+          | E.Binary { f = operation; x = first; y = second; _ }
+            when operation = E.Plus || operation = E.Minus ->
+              for j = 0 to Array.length terms - 1 do
+                for k = j + 1 to Array.length terms - 1 do
+                  if i <> j && i <> k then
+                    let needed_second = if operation = E.Plus then product_sign
+                      else not product_sign in
+                    if fst terms.(j) = product_sign && fst terms.(k) = needed_second
+                       && E.is_equal (snd terms.(j)) first
+                       && E.is_equal (snd terms.(k)) second then
+                      offer (signed product_sign
+                               (E.binary E.Mul left
+                                  (E.binary E.Plus right
+                                     (constant (E.sizeof expression) Z.one))))
+                        [ i; j; k ]
+                done
+              done
+          | _ -> ());
+          for j = i + 1 to Array.length terms - 1 do
+            match product (snd terms.(j)) with
+            | Some (a, b) ->
+                let pairs = [ left, right, a, b; left, right, b, a;
+                              right, left, a, b; right, left, b, a ] in
+                List.iter (fun (factor, l, same_factor, r) ->
+                    if cost factor >= 3 && E.is_equal factor same_factor then
+                      let inside = E.binary
+                          (if fst terms.(i) = fst terms.(j) then E.Plus else E.Minus)
+                          l r in
+                      offer (signed (fst terms.(i)) (E.binary E.Mul factor inside))
+                        [ i; j ]) pairs
+            | None -> ()
+          done
+    done;
+    !candidates
+    |> List.sort (fun left right -> Int.compare (cost left) (cost right))
+    |> List.find_opt (fun _ -> true)
+
 let mask_bucket_linear_sum_candidate cost expression =
   let root_ok = match expression with
     | E.Binary { f = (E.Plus | E.Minus); _ } -> true | _ -> false in

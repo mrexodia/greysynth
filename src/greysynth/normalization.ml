@@ -470,10 +470,19 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         | E.Binary { f = (E.Mul | E.Minus); _ } when cost !result <= 2048 ->
             (match low_zero_algebra_candidate cost !result with
             | Some (candidate, equalities, ring_equalities)
-              when Rewrite.accepts_compositional ~timeout:2.0 ~allow_equal_cost:true
+              when Rewrite.accepts_compositional ~timeout:2.0
                      ~pass:"dag-low-zero-algebra"
                      ~equalities ~ring_equalities !result candidate ->
                 result := candidate
+            | _ -> ())
+        | _ -> ());
+        (match !result with
+        | E.Binary { f = (E.Plus | E.Minus); _ } when cost !result <= 512 ->
+            (match ring_factor_unit_candidate cost !result with
+            | Some candidate
+              when Rewrite.accepts_compositional ~pass:"dag-ring-factor-unit"
+                     ~equalities:[] ~ring_equalities:[ !result, candidate ]
+                     !result candidate -> result := candidate
             | _ -> ())
         | _ -> ());
         (match !result with

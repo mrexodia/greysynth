@@ -512,6 +512,13 @@
  (flags (:standard -open Binsec -open Libsse -open Libterm)))
 
 (test
+ (name round87_test)
+ (modules round87_test)
+ (libraries greysynth.core greysynth.utils greysynth.sample_evaluator
+            binsec.smt binsec.sse.term yojson unix)
+ (flags (:standard -open Binsec -open Libsse -open Libterm)))
+
+(test
  (name round72_test)
  (modules round72_test)
  (libraries greysynth.core greysynth.utils greysynth.sample_evaluator
