@@ -338,15 +338,43 @@ def execute_case(args, case: Case) -> dict:
                 row.update(syn_expr=expression, output_sha256=text_hash(expression),
                            simplifier_report={k: v for k, v in report.items() if k != "syn_expr"})
                 candidate.write_text(expression)
-                row["against_input"] = check_pair(args, source, candidate, width, tmpdir)
-                row["verdict"] = row["against_input"]["verdict"]
-                if certificate is not None:
+                if args.proof_first and certificate is not None:
+                    sample = checker_step(args, source, candidate, width, tmpdir, "sample")
                     row["proof_replay"] = replay_proof(args, source, candidate, certificate, width, tmpdir)
+                    if sample["status"] == "refuted":
+                        row["against_input"] = {
+                            "verdict": "refuted",
+                            "sample": sample,
+                            "smt": {"status": "not_run", "reason": "sample counterexample"},
+                        }
+                    elif row["proof_replay"]["status"] == "proved_compositional":
+                        row["against_input"] = {
+                            "verdict": "unknown",
+                            "sample": sample,
+                            "smt": {"status": "not_run", "reason": "proved_compositional"},
+                        }
+                    else:
+                        smt = checker_step(args, source, candidate, width, tmpdir, "smt")
+                        row["against_input"] = {"verdict": smt["status"], "sample": sample, "smt": smt}
                     row["verdict"] = combined_verdict(row["against_input"], row["proof_replay"])
+                else:
+                    row["against_input"] = check_pair(args, source, candidate, width, tmpdir)
+                    row["verdict"] = row["against_input"]["verdict"]
+                    if certificate is not None:
+                        row["proof_replay"] = replay_proof(args, source, candidate, certificate, width, tmpdir)
+                        row["verdict"] = combined_verdict(row["against_input"], row["proof_replay"])
                 classify_size(row, report)
-                if args.check_ground_truth and truth is not None:
+                if (args.check_ground_truth or args.ground_truth_costs_only) and truth is not None:
                     ground_truth.write_text(truth)
-                    row["against_ground_truth"] = check_pair(args, ground_truth, candidate, width, tmpdir)
+                    if args.ground_truth_costs_only and not args.check_ground_truth:
+                        gt_sample = checker_step(args, ground_truth, candidate, width, tmpdir, "sample")
+                        row["against_ground_truth"] = {
+                            "verdict": gt_sample["status"],
+                            "sample": gt_sample,
+                            "smt": {"status": "not_run", "reason": "ground_truth_costs_only"},
+                        }
+                    else:
+                        row["against_ground_truth"] = check_pair(args, ground_truth, candidate, width, tmpdir)
                     dimensions = checked_dimensions(row["against_ground_truth"])
                     ground_truth_costs = dimensions.get("input_costs")
                     if isinstance(ground_truth_costs, dict):
@@ -453,6 +481,10 @@ def main() -> int:
     parser.add_argument("--case-ids", type=Path, help="JSON list of exact case IDs to audit")
     parser.add_argument("--raw-bitwidth", type=int, default=64)
     parser.add_argument("--check-ground-truth", action="store_true")
+    parser.add_argument("--ground-truth-costs-only", action="store_true",
+                        help="compute ground-truth costs via fast sample check without redundant candidate==gt SMT")
+    parser.add_argument("--proof-first", action="store_true",
+                        help="run fast sample + independent mba_proof replay before direct mba_equiv SMT (requires --proof-checker)")
     parser.add_argument("--tmpdir", type=Path, help="defaults to a temporary directory beside --output")
     args = parser.parse_args()
     if any(value <= 0 for value in (args.workers, args.timeout, args.samples, args.smt_timeout,
@@ -498,6 +530,8 @@ def main() -> int:
         args.certificate_dir.mkdir(parents=True)
     elif args.certificate_dir:
         parser.error("--certificate-dir requires --proof-checker")
+    if args.proof_first and not args.proof_checker:
+        parser.error("--proof-first requires --proof-checker")
     args.tmpdir = (args.tmpdir or args.output.parent / "audit-tmp").resolve()
     args.tmpdir.mkdir(parents=True, exist_ok=True)
     metadata = {"schema_version": 2, "started_at": datetime.now(timezone.utc).isoformat(),
@@ -513,6 +547,8 @@ def main() -> int:
                 "proof_timeout": args.proof_timeout, "proof_process_timeout": args.proof_process_timeout,
                 "certificate_dir": str(args.certificate_dir) if args.proof_checker else None,
                 "check_ground_truth": args.check_ground_truth,
+                "ground_truth_costs_only": args.ground_truth_costs_only,
+                "proof_first": args.proof_first,
                 "primary_reference": "original_input", "output": str(args.output)}
     rows, complete = [], False
     started = time.monotonic()

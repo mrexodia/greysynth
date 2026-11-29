@@ -19,9 +19,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ADAPTED_ROOT = REPO_ROOT / "datasets" / "leeky_v2" / "adapted"
 
 
-def load_meta() -> dict[str, dict]:
+def load_meta(needed_sources: set[Path] | None = None) -> dict[str, dict]:
     meta: dict[str, dict] = {}
-    for path in ADAPTED_ROOT.rglob("*.json"):
+    paths: list[Path] = []
+    if needed_sources:
+        paths = [p for p in needed_sources if p.is_file() and p.suffix == ".json"]
+    if not paths:
+        paths = [p for p in ADAPTED_ROOT.rglob("*.json") if p.name != "manifest.json"]
+    for path in paths:
         if path.name == "manifest.json":
             continue
         try:
@@ -29,6 +34,7 @@ def load_meta() -> dict[str, dict]:
         except Exception:
             continue
         if isinstance(data, dict) and "leeky_id" in data:
+            meta[str(path)] = data
             meta[path.stem] = data
             meta[data["leeky_id"]] = data
             if "target" in data:
@@ -81,16 +87,30 @@ def main() -> int:
     if len(sys.argv) < 2:
         print("usage: score_leeky_v2.py <out.jsonl> [<out2.jsonl> ...]", file=sys.stderr)
         return 1
-    meta = load_meta()
-    rows: list[tuple[dict, dict]] = []
+    raw_rows: list[dict] = []
+    needed_sources: set[Path] = set()
     for arg in sys.argv[1:]:
         for line in Path(arg).read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             r = json.loads(line)
-            stem = Path(r.get("source", "")).stem or r.get("id", "").split("/")[-1]
-            m = meta.get(stem) or meta.get(r.get("id", "")) or {}
-            rows.append((r, m))
+            raw_rows.append(r)
+            src = r.get("source", "")
+            if src:
+                needed_sources.add(Path(src))
+    meta = load_meta(needed_sources)
+    missing = any(
+        not (meta.get(r.get("source", "")) or meta.get(Path(r.get("source", "")).stem) or meta.get(r.get("id", "").split("/")[-1]))
+        for r in raw_rows
+    )
+    if missing:
+        meta = load_meta(None)
+    rows: list[tuple[dict, dict]] = []
+    for r in raw_rows:
+        src = r.get("source", "")
+        stem = Path(src).stem or r.get("id", "").split("/")[-1]
+        m = meta.get(src) or meta.get(stem) or meta.get(r.get("id", "")) or {}
+        rows.append((r, m))
 
     by_panel: dict[str, list[dict]] = collections.defaultdict(list)
     by_family: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
