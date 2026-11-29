@@ -67,14 +67,14 @@ let () =
   let boolean_sum = add (E.binary E.And left right)
       (add xs.(4) (add (c 64 1) (E.binary E.Or left right))) in
   setup boolean_sum;
-  let result, ring_equalities, linear_mba_equalities =
+  let result, pair_equalities, ring_equalities =
     match N.boolean_pair_sum_candidate U.size_of_expr boolean_sum with
     | Some result -> result | None -> failwith "Boolean-pair sum candidate missing" in
   require (U.size_of_expr result < U.size_of_expr boolean_sum)
     "Boolean-pair sum did not reduce cost";
   require
-    (R.accepts_compositional ~pass:"round85-boolean-pair" ~equalities:[]
-       ~ring_equalities ~linear_mba_equalities boolean_sum result)
+    (R.accepts_compositional ~pass:"round85-boolean-pair"
+       ~equalities:pair_equalities ~ring_equalities boolean_sum result)
     "Boolean-pair decidable proof failed";
   replay boolean_sum result;
   Printf.printf "round85_test: commuted mask bridges and Boolean pairs passed\n"

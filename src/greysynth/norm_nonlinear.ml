@@ -799,8 +799,8 @@ let boolean_pair_sum_candidate cost expression =
       let grouped_sum = sum (List.rev !grouped)
       and candidate = sum (List.rev !replaced) in
       if cost candidate >= cost expression then None
-      else Some (candidate, [ expression, grouped_sum ],
-                 List.rev !linear_mba_equalities))
+      else Some (candidate, List.rev !linear_mba_equalities,
+                 [ expression, grouped_sum ]))
 
 let mask_bucket_linear_sum_candidate cost expression =
   let root_ok = match expression with

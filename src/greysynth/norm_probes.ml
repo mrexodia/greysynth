@@ -115,7 +115,7 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
       candidates :=
         { expr = candidate; pass = "low-zero-algebra"; equalities;
           ring_equalities; poly_equalities = []; linear_mba_equalities = [];
-          semilinear_mba_equalities = []; allow_equal_cost = true }
+          semilinear_mba_equalities = []; allow_equal_cost = false }
         :: !candidates)
     (low_zero_algebra_candidate cost expression);
   Option.iter

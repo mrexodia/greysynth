@@ -33,10 +33,17 @@ let () =
   let shifted_b = E.binary E.Lsl b (c 64 32) in
   require (N.low_zero_bits shifted_b >= 32) "low-zero analysis missed a shift";
   let low_a = E.unary (E.Uext 32) (E.restrict ~lo:0 ~hi:31 a) in
-  require (has (E.binary E.Mul a shifted_b) (E.binary E.Mul low_a shifted_b))
+  require
+    (match N.low_zero_algebra_candidate U.size_of_expr (E.binary E.Mul low_a shifted_b) with
+     | Some (candidate, _, _) -> E.is_equal candidate (E.binary E.Mul a shifted_b)
+     | None -> false)
     "redundant low product slice missing";
   let shifted_a = E.binary E.Lsl a (c 64 32) in
-  require (has (c 64 0) (E.binary E.Mul shifted_a shifted_b))
+  require
+    (match N.low_zero_algebra_candidate U.size_of_expr
+             (E.binary E.Mul shifted_a shifted_b) with
+     | Some (candidate, _, _) -> E.is_equal candidate (c 64 0)
+     | None -> false)
     "nilpotent product missing";
   let delta = E.binary E.Plus shifted_a
       (E.binary E.Mul (c 64 (-2)) (E.binary E.And shifted_a a)) in
@@ -50,7 +57,10 @@ let () =
       (E.binary E.Mul a (E.binary E.Minus b' b))
       (E.binary E.Mul b (E.binary E.Minus a' a)) in
   let crossed = E.binary E.Minus (E.binary E.Mul a' b') correction in
-  require (has (E.binary E.Mul a b) crossed)
+  require
+    (match N.low_zero_algebra_candidate U.size_of_expr crossed with
+     | Some (candidate, _, _) -> E.is_equal candidate (E.binary E.Mul a b)
+     | None -> false)
     "bilinear crossed-radix cancellation missing";
 
   (* Parity-XOR and unified bit-zero pushdown. *)

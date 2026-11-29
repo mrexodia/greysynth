@@ -63,7 +63,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
   let expression_cost = cost expression in
   let soft_stopped = ref false and smt_spent = ref 0.0
   and opaque_probe_calls = ref 0 and lowk_calls = ref 0
-  and partial_linear_calls = ref 0
+  and partial_linear_calls = ref 0 and boolean_pair_calls = ref 0
   and bitwise_ac_calls = ref 0 and mask_bucket_calls = ref 0 in
   let probe_shell_memo = Nodes.create 128 in
   let rec contains_probe_shell node =
@@ -463,17 +463,17 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
           Option.iter (fun candidate -> result := candidate)
             (List.find_opt
                (fun candidate ->
-                 try_smt (fun () -> Rewrite.accepts ~timeout:0.15
+                 try_smt (fun () -> Rewrite.accepts ~allow_equal_cost:true ~timeout:0.50
                    ~pass:"dag-peephole-pre-ring" !result candidate))
                (peepholes constants.eval !result));
         (match !result with
         | E.Binary { f = (E.Mul | E.Minus); _ } when cost !result <= 2048 ->
             (match low_zero_algebra_candidate cost !result with
             | Some (candidate, equalities, ring_equalities)
-              when try_smt (fun () -> Rewrite.accepts_compositional ~timeout:0.2
-                     ~allow_equal_cost:true ~pass:"dag-low-zero-algebra"
-                     ~equalities ~ring_equalities
-                     !result candidate) -> result := candidate
+              when Rewrite.accepts_compositional ~timeout:2.0 ~allow_equal_cost:true
+                     ~pass:"dag-low-zero-algebra"
+                     ~equalities ~ring_equalities !result candidate ->
+                result := candidate
             | _ -> ())
         | _ -> ());
         (match !result with
@@ -490,13 +490,16 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
             | None -> ())
         | _ -> ());
         (match !result with
-        | E.Binary { f = (E.Plus | E.Minus); _ } when cost !result <= 1024 ->
+        | E.Binary { f = (E.Plus | E.Minus); _ }
+          when cost !result <= 512 && !boolean_pair_calls < 32 ->
             (match boolean_pair_sum_candidate cost !result with
-            | Some (candidate, ring_equalities, linear_mba_equalities)
-              when Rewrite.accepts_compositional ~pass:"dag-boolean-pair-sum"
-                     ~equalities:[] ~ring_equalities ~linear_mba_equalities
-                     !result candidate -> result := candidate
-            | _ -> ())
+            | Some (candidate, equalities, ring_equalities) ->
+                incr boolean_pair_calls;
+                if try_smt (fun () -> Rewrite.accepts_compositional ~timeout:0.15
+                     ~pass:"dag-boolean-pair-sum" ~equalities ~ring_equalities
+                     !result candidate)
+                then result := candidate
+            | None -> ())
         | _ -> ());
         (match ring_not_bridge_candidate cost !result with
         | Some (candidate, linear_mba_equalities, ring_equalities)

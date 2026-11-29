@@ -3609,3 +3609,41 @@ respectively. Core and OSES exact counts vary downward versus Round 84 under the
 same parallel budget, while all rows remain established and strict counts are
 unchanged. Aggregate-only validation is 64/124 at `1.8172x`; no individual
 validation case was inspected.
+
+## Round-86 unshadowed mask bridges and abstract Boolean pairs
+
+Round 86 removes the duplicate direct-SMT low-zero and bilinear peepholes, so
+local deduplication and the pre-ring DAG pass can no longer shadow the
+compositional mask-bridge producer. Local low-zero candidates again require a
+strict cost decrease; DAG cleanup permits equal-cost bridge exposure and runs
+inside zero-SMT portfolio traversal. Boolean-pair sums now use bounded
+`abstract_pair` SMT edges rather than exponential linear-MBA truth tables, with
+a 32-call cap and cost limit 512. The scan index advances unconditionally.
+`test/round86_test.ml` covers the full crossed-radix portfolio plus a ten-source-
+variable Boolean pair, while updated Round-83/85 tests preserve the intended
+proof boundary. Round 25 and the complete warning-clean serial `make test` gate
+pass. The proof kernel is unchanged.
+
+Artifacts are `/tmp/r86-smoke/out.jsonl`, `/tmp/r86-v2-core64/out.jsonl`, and
+`/tmp/r86-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke remains 62/62
+strict, 57/58 exact, at `0.8032x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 271/448 (60.5%) | 440 | 1.5548x |
+| mba-oses-inspired-v2 | 190/190 | 77/190 (40.5%) | 190 | 2.7953x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 280/514 (54.5%) | 506 | 1.8534x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 68/124 (54.8%) | 124 | 1.8440x |
+
+Core capabilities reaches a new 271/448 exact record, led by projected-limb
+products improving to 25/39. OSES skew-cube product differences recovers from
+5/18 to 8/18. The authoritative parallel run still leaves crossed-radix phase
+products at 0/18 and order-three dual readouts at 6/18. Aggregate-only
+validation improves from 64/124 to 68/124 at `1.8440x`; no individual
+validation case was inspected.
