@@ -3755,3 +3755,21 @@ consumers reaches 21/24 exact and predicate operand routing improves to
 `1.007x`. Aggregate-only validation improves from 26/47 at `1.3896x` to 29/47
 at `1.3756x`. The requested 140/200 typed-boundaries target was not reached; no
 individual validation case was inspected.
+
+## Round-89 core algebra cleanup
+
+Round 89 adds unary negation identities, low-mask pushdown through extended
+low slices, and cost-gated bitwise selector reconstruction with decidable
+linear-MBA replay. Existing ring factor-unit and compositional low-zero passes
+cover the focused opposite-factor and nilpotent regressions. `test/round89_test.ml`
+and the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate pass; the
+proof kernel is unchanged.
+
+Artifacts are `/tmp/r89-smoke/out.jsonl`, `/tmp/r89-v2-core64/out.jsonl`, and
+`/tmp/r89-v2-core64-score.txt`. Smoke establishes 62/62 with zero refutations.
+The parallel core run establishes 659/660 with zero refutations and one proof
+contention unknown; an isolated replay of that row establishes compositionally.
+Core capabilities records 278/448 exact at `1.5224x`, OSES-inspired 90/190 at
+`2.1374x`, and aggregate-only validation 70/124 at `1.6344x`. No individual
+validation case was inspected. The full cofactor polynomial division and fully
+AC-generalized bilinear extensions remain follow-up work.

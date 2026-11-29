@@ -886,6 +886,32 @@ let ring_factor_unit_candidate cost expression =
     |> List.sort (fun left right -> Int.compare (cost left) (cost right))
     |> List.find_opt (fun _ -> true)
 
+let bitwise_selector_candidate cost expression =
+  let same = E.is_equal in
+  let xor_other value = function
+    | E.Binary { f = E.Xor; x; y; _ } when same x value -> Some y
+    | E.Binary { f = E.Xor; x; y; _ } when same y value -> Some x
+    | _ -> None
+  in
+  let select fallback = function
+    | E.Binary { f = E.And; x; y; _ } ->
+        let parts = match xor_other fallback y with
+          | Some selected -> Some (x, selected)
+          | None -> Option.map (fun selected -> y, selected) (xor_other fallback x)
+        in
+        (match parts with
+        | Some (mask, selected) ->
+            let candidate = E.binary E.Or (E.binary E.And mask selected)
+                (E.binary E.And (E.unary E.Not mask) fallback) in
+            if cost candidate < cost expression then Some candidate else None
+        | None -> None)
+    | _ -> None
+  in
+  match expression with
+  | E.Binary { f = E.Xor; x; y; _ } ->
+      (match select x y with Some _ as result -> result | None -> select y x)
+  | _ -> None
+
 let mask_bucket_linear_sum_candidate cost expression =
   let root_ok = match expression with
     | E.Binary { f = (E.Plus | E.Minus); _ } -> true | _ -> false in

@@ -479,6 +479,12 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  try_smt (fun () -> Rewrite.accepts ~allow_equal_cost:true ~timeout:0.50
                    ~pass:"dag-peephole-pre-ring" !result candidate))
                (peepholes constants.eval !result));
+        (match bitwise_selector_candidate cost !result with
+        | Some candidate
+          when Rewrite.accepts_compositional ~pass:"dag-bitwise-selector"
+                 ~equalities:[] ~linear_mba_equalities:[ !result, candidate ]
+                 !result candidate -> result := candidate
+        | _ -> ());
         (match !result with
         | E.Binary { f = (E.Mul | E.Minus); _ } when cost !result <= 2048 ->
             (match low_zero_algebra_candidate cost !result with

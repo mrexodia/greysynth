@@ -345,6 +345,15 @@ let rec peepholes evaluate expression =
       [ E.binary E.And (negate x) (negate y) ]
   | E.Unary { f = E.Not; x = E.Unary { f = E.Not; x; _ }; _ }
   | E.Unary { f = E.Minus; x = E.Unary { f = E.Minus; x; _ }; _ } -> [ x ]
+  | E.Unary { f = E.Minus;
+              x = E.Binary { f = E.Plus; x; y; _ }; _ }
+    when is_number Z.one x -> [ E.unary E.Not y ]
+  | E.Unary { f = E.Minus;
+              x = E.Binary { f = E.Plus; x; y; _ }; _ }
+    when is_number Z.one y -> [ E.unary E.Not x ]
+  | E.Binary { f = E.Mul; x = E.Unary { f = E.Minus; x = a; _ };
+               y = E.Unary { f = E.Minus; x = b; _ }; _ } ->
+      [ E.binary E.Mul a b ]
   | E.Binary { f = E.Plus; x = E.Unary { f = E.Minus; x = left; _ }; y = right; _ } ->
       [ E.binary E.Minus right left ]
   | E.Binary { f = E.Plus; x = left; y = E.Unary { f = E.Minus; x = right; _ }; _ } ->
@@ -524,6 +533,15 @@ let rec peepholes evaluate expression =
     when is_number Z.one one ->
       [ E.unary E.Not
           (E.binary E.Mul (E.constant (Bitvector.neg coefficient)) body) ]
+  | E.Binary { f = E.And; x = E.Cst mask;
+               y = E.Unary { f = (E.Uext _ | E.Sext _);
+                             x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ }; _ }
+  | E.Binary { f = E.And;
+               x = E.Unary { f = (E.Uext _ | E.Sext _);
+                             x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ };
+               y = E.Cst mask; _ }
+    when Z.lt (Bitvector.value_of mask) (Z.shift_left Z.one (hi + 1)) ->
+      [ E.binary E.And (E.constant mask) base ]
   | E.Binary { f; x; y; _ } ->
       let folded =
         match constant_value x, constant_value y with
