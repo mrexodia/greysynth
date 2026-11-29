@@ -880,7 +880,7 @@ let () = probe_low_width_opaque_hook := probe_low_width_opaque
 
 let probe_narrow_divrem cost expression =
   let width = E.sizeof expression in
-  if width < 2 || width > 8 || cost expression < 12 || cost expression > 256 then None
+  if width < 2 || width > 8 || cost expression < 6 || cost expression > 256 then None
   else
     let atoms = Nodes.create 8 and saw_division = ref false in
     let rec scan_division = function

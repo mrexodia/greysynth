@@ -3791,3 +3791,35 @@ aggregate-only validation sets a record 71/124 at `1.6361x`. Order-three dual
 readouts improves to 10/18 and displaced nonlinear selectors to 7/39. No
 individual validation case was inspected. Full cofactor polynomial division
 and fully AC-generalized bilinear cancellation remain follow-up work.
+
+## Round-90 typed Wave-5 cleanup
+
+Round 90 lowers narrow div/rem probing to cost 6, adds branchless and ITE-rooted
+overshift clamps, split-half arithmetic/logical shift recombination,
+associativity-independent wrap/extend candidates, redundant one-bit extension
+stripping, sub-width limb recombination, and pairwise packing inside three- and
+four-way additive/bitwise trees. All candidates remain sample-filtered and
+universally proof-gated; the proof kernel is unchanged. `test/round90_test.ml`
+and the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate pass.
+
+Artifacts are `/tmp/r90-smoke/out.jsonl`, `/tmp/r90-v2-typed64/out.jsonl`, and
+`/tmp/r90-v2-typed64-score.txt`. Independent replay establishes all 270 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.8055x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-regression-v2 | 8/8 | 8/8 | 8 | 1.0000x |
+| mba-typed-boundaries-v2 | 200/200 | 127/200 (63.5%) | 189 | 1.3870x |
+
+| Typed split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 153/153 | 98/153 (64.1%) | 145 | 1.4006x |
+| regression | 8/8 | 8/8 | 8 | 1.0000x |
+| val | 47/47 | 29/47 (61.7%) | 44 | 1.3439x |
+
+Typed boundaries improves from 120/200 to 127/200 exact. Mixed-sort arithmetic
+projection improves from 9/18 to 14/18, while comparison flag consumers remains
+21/24. Aggregate-only validation retains 29/47 exact and improves quality from
+`1.3756x` to `1.3439x`. The requested 145/200 exact target was not reached; no
+individual validation case was inspected.

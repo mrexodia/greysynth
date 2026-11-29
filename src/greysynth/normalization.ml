@@ -410,7 +410,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
               result := candidate
           | _ -> ());
         if E.sizeof !result >= 2 && E.sizeof !result <= 8
-           && cost !result >= 12 && cost !result <= 256 then
+           && cost !result >= 6 && cost !result <= 256 then
           (match probe_narrow_divrem cost !result with
           | Some candidate
             when try_smt (fun () -> Rewrite.accepts ~timeout:0.15
