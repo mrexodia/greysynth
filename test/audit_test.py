@@ -5,7 +5,9 @@ import importlib.util
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "audit_dataset", Path(__file__).resolve().parents[1] / "scripts" / "audit_dataset.py")
@@ -45,6 +47,60 @@ class ProofReporting(unittest.TestCase):
     def test_invalid_certificate_is_reported_even_when_direct_proof_succeeds(self):
         self.assertEqual(audit.combined_verdict({"verdict": "proved"}, {"status": "invalid_certificate"}),
                          "error")
+
+    def test_proof_first_replay_skips_direct_smt(self):
+        args = SimpleNamespace()
+        with patch.object(audit, "checker_step", return_value={"status": "sampled"}) as check, \
+             patch.object(audit, "replay_proof", return_value={"status": "proved_compositional"}):
+            direct, replay, verdict = audit.proof_first_check(
+                args, Path("o"), Path("c"), Path("p"), 64, Path("tmp"))
+        self.assertEqual(verdict, "proved_compositional")
+        self.assertEqual(direct["smt"]["status"], "not_run")
+        self.assertEqual(replay["status"], "proved_compositional")
+        self.assertEqual([call.args[-1] for call in check.call_args_list], ["sample"])
+
+    def test_proof_first_sample_refutation_is_not_hidden(self):
+        args = SimpleNamespace()
+        with patch.object(audit, "checker_step", return_value={"status": "refuted"}) as check, \
+             patch.object(audit, "replay_proof", return_value={"status": "unknown"}):
+            direct, _, verdict = audit.proof_first_check(
+                args, Path("o"), Path("c"), Path("p"), 64, Path("tmp"))
+        self.assertEqual(verdict, "refuted")
+        self.assertEqual(direct["smt"]["status"], "not_run")
+        self.assertEqual(check.call_count, 1)
+
+    def test_proof_first_invalid_certificate_is_error(self):
+        args = SimpleNamespace()
+        checks = [{"status": "sampled"}, {"status": "proved"}]
+        with patch.object(audit, "checker_step", side_effect=checks) as check, \
+             patch.object(audit, "replay_proof", return_value={"status": "invalid_certificate"}):
+            direct, _, verdict = audit.proof_first_check(
+                args, Path("o"), Path("c"), Path("p"), 64, Path("tmp"))
+        self.assertEqual(direct["verdict"], "proved")
+        self.assertEqual(verdict, "error")
+        self.assertEqual(check.call_count, 2)
+
+    def test_proof_first_inconclusive_replay_falls_back_to_smt(self):
+        args = SimpleNamespace()
+        checks = [{"status": "sampled"}, {"status": "proved"}]
+        with patch.object(audit, "checker_step", side_effect=checks) as check, \
+             patch.object(audit, "replay_proof", return_value={"status": "unknown"}):
+            direct, _, verdict = audit.proof_first_check(
+                args, Path("o"), Path("c"), Path("p"), 64, Path("tmp"))
+        self.assertEqual(verdict, "proved")
+        self.assertEqual(direct["smt"]["status"], "proved")
+        self.assertEqual([call.args[-1] for call in check.call_args_list], ["sample", "smt"])
+
+    def test_ground_truth_costs_only_uses_sample_without_smt(self):
+        args = SimpleNamespace(ground_truth_costs_only=True, check_ground_truth=False)
+        sample = {"status": "sampled", "input_costs": {"legacy": 3}}
+        with patch.object(audit, "checker_step", return_value=sample) as check, \
+             patch.object(audit, "check_pair") as pair:
+            result = audit.ground_truth_check(args, Path("g"), Path("c"), 64, Path("tmp"))
+        self.assertEqual(result["smt"]["status"], "not_run")
+        self.assertEqual(result["sample"]["input_costs"]["legacy"], 3)
+        check.assert_called_once()
+        pair.assert_not_called()
 
     def test_summary_distinguishes_proof_routes_from_sample_agreement(self):
         rows = []

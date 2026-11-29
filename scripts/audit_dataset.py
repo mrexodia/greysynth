@@ -257,6 +257,32 @@ def replay_proof(args, original: Path, candidate: Path, certificate: Path,
     return result
 
 
+def proof_first_check(args, original: Path, candidate: Path, certificate: Path,
+                      width: int, tmpdir: Path) -> tuple[dict, dict, str]:
+    """Sample, replay independently, and invoke direct SMT only as fallback."""
+    sample = checker_step(args, original, candidate, width, tmpdir, "sample")
+    replay = replay_proof(args, original, candidate, certificate, width, tmpdir)
+    if sample["status"] == "refuted":
+        direct = {"verdict": "refuted", "sample": sample,
+                  "smt": {"status": "not_run", "reason": "sample counterexample"}}
+    elif replay["status"] == "proved_compositional":
+        direct = {"verdict": "unknown", "sample": sample,
+                  "smt": {"status": "not_run", "reason": "proved_compositional"}}
+    else:
+        smt = checker_step(args, original, candidate, width, tmpdir, "smt")
+        direct = {"verdict": smt["status"], "sample": sample, "smt": smt}
+    return direct, replay, combined_verdict(direct, replay)
+
+
+def ground_truth_check(args, ground_truth: Path, candidate: Path,
+                       width: int, tmpdir: Path) -> dict:
+    if args.ground_truth_costs_only and not args.check_ground_truth:
+        sample = checker_step(args, ground_truth, candidate, width, tmpdir, "sample")
+        return {"verdict": sample["status"], "sample": sample,
+                "smt": {"status": "not_run", "reason": "ground_truth_costs_only"}}
+    return check_pair(args, ground_truth, candidate, width, tmpdir)
+
+
 def combined_verdict(direct: dict, replay: dict) -> str:
     """Keep direct refutations and invalid certificates visible, never fail open."""
     status = replay["status"]
@@ -339,24 +365,8 @@ def execute_case(args, case: Case) -> dict:
                            simplifier_report={k: v for k, v in report.items() if k != "syn_expr"})
                 candidate.write_text(expression)
                 if args.proof_first and certificate is not None:
-                    sample = checker_step(args, source, candidate, width, tmpdir, "sample")
-                    row["proof_replay"] = replay_proof(args, source, candidate, certificate, width, tmpdir)
-                    if sample["status"] == "refuted":
-                        row["against_input"] = {
-                            "verdict": "refuted",
-                            "sample": sample,
-                            "smt": {"status": "not_run", "reason": "sample counterexample"},
-                        }
-                    elif row["proof_replay"]["status"] == "proved_compositional":
-                        row["against_input"] = {
-                            "verdict": "unknown",
-                            "sample": sample,
-                            "smt": {"status": "not_run", "reason": "proved_compositional"},
-                        }
-                    else:
-                        smt = checker_step(args, source, candidate, width, tmpdir, "smt")
-                        row["against_input"] = {"verdict": smt["status"], "sample": sample, "smt": smt}
-                    row["verdict"] = combined_verdict(row["against_input"], row["proof_replay"])
+                    row["against_input"], row["proof_replay"], row["verdict"] = proof_first_check(
+                        args, source, candidate, certificate, width, tmpdir)
                 else:
                     row["against_input"] = check_pair(args, source, candidate, width, tmpdir)
                     row["verdict"] = row["against_input"]["verdict"]
@@ -366,15 +376,8 @@ def execute_case(args, case: Case) -> dict:
                 classify_size(row, report)
                 if (args.check_ground_truth or args.ground_truth_costs_only) and truth is not None:
                     ground_truth.write_text(truth)
-                    if args.ground_truth_costs_only and not args.check_ground_truth:
-                        gt_sample = checker_step(args, ground_truth, candidate, width, tmpdir, "sample")
-                        row["against_ground_truth"] = {
-                            "verdict": gt_sample["status"],
-                            "sample": gt_sample,
-                            "smt": {"status": "not_run", "reason": "ground_truth_costs_only"},
-                        }
-                    else:
-                        row["against_ground_truth"] = check_pair(args, ground_truth, candidate, width, tmpdir)
+                    row["against_ground_truth"] = ground_truth_check(
+                        args, ground_truth, candidate, width, tmpdir)
                     dimensions = checked_dimensions(row["against_ground_truth"])
                     ground_truth_costs = dimensions.get("input_costs")
                     if isinstance(ground_truth_costs, dict):

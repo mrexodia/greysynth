@@ -19,7 +19,7 @@
 #                                                                        #
 ##########################################################################
 
-.PHONY: all build install test clean
+.PHONY: all build install test test-fast clean
 
 all: build
 
@@ -28,6 +28,11 @@ build:
 
 test:
 	GREYSYNTH_REQUIRE_SOLVER=1 dune runtest
+	python3 test/audit_test.py
+	python3 -m unittest scripts/test_adapt_dataset.py
+
+test-fast:
+	GREYSYNTH_REQUIRE_SOLVER=1 dune runtest test/parser_test.exe test/proof_test.exe test/sample_evaluator_test.exe test/synth_backends_test.exe test/round101_test.exe --force
 	python3 test/audit_test.py
 	python3 -m unittest scripts/test_adapt_dataset.py
 

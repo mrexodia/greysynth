@@ -4369,3 +4369,87 @@ Compared with Round 101, core capabilities recovers five exact hits and dev
 recovers six. OSES retains 130/190. Signed wrapping borrow returns to 15/21,
 threshold XOR-product triangles to 29/39, and interacting product convolutions
 to 24/39. Aggregate-only validation was not inspected case-by-case.
+
+## Round 102 audit acceleration and Milestone-102 verification
+
+Round 102 deliberately makes no engine or proof-kernel changes. It locks in the
+proof-first audit path, ground-truth cost-only measurement, the source-indexed
+v2 scorer, and an 11-second `make test-fast` feedback loop. The full
+warning-clean `DUNE_CONFIG__JOBS=1 make test` gate passes; an initial run hit
+the known contention-sensitive Tigress `target_1016` timeout, its focused rerun
+passed, and the subsequent complete serialized gate was green.
+
+### Speed and profiling findings
+
+The Round-101B 660-case core64 profile contained 4,566 aggregate case-seconds
+and took 571 seconds at eight workers. Direct whole-expression input SMT used
+1,257 case-seconds (27.5%), redundant ground-truth SMT used 756 (16.6%), CHS
+used 1,546 (33.9%), and normalization/OES timeout overruns accounted for about
+820 (18.0%). Proof-first auditing now performs concrete sampling and independent
+certificate replay before direct SMT, falling back to whole-expression SMT only
+when replay is inconclusive. Ground-truth cost-only mode retains sampling and
+cost extraction without the redundant candidate-to-reference SMT query.
+
+| Core64 audit path | Wall time | Aggregate case time | Change |
+|---|---:|---:|---:|
+| Round-101B conventional audit | 571.0s | 4,566.0s | baseline |
+| Milestone-102 proof-first/cost-only | 328.4s | 2,546.3s | 42.5% wall / 44.2% case-time reduction |
+
+`score_leeky_v2.py` now reads only source files named by the audit rows, reducing
+scoring from roughly 12--15 seconds to about 0.07 seconds. `make test-fast` runs
+selected OCaml parser, proof-kernel, evaluator, synthesis, and Round-101 tests
+plus the Python audit/adaptation tests in about 11 seconds. New audit tests cover
+replay-first SMT skipping, sample refutation, invalid certificates, replay
+fallback to direct SMT, and ground-truth cost-only behavior.
+
+Timeout experiments were intentionally not shipped. Forking every equivalence
+query enforced isolation but destroyed incremental Bitwuzla reuse and pushed
+many 2.5--4 second cases past the global budget. Fractional `ITIMER_REAL`
+experiments did not reliably interrupt long C-side calls and introduced unstable
+quality under parallel load. Aggressive in-process clamping likewise removed
+accepted rewrites in OSES and the Tigress regression suite. These approaches
+must not be repeated without a solver-session-preserving design and a full
+quality gate.
+
+### Milestone-102 aggregate verification
+
+All suites ran sequentially with eight workers and
+`--proof-first --ground-truth-costs-only`. Independent certificate replay
+establishes all 2,126/2,126 rows with zero refutations, unknowns, errors, or
+external audit timeouts. Validation splits and the v1 panel remained strictly
+aggregate-only; no individual held-out or validation case, expression,
+identifier, output, or certificate was inspected.
+
+| Suite | Established | Strict | Exact <= reference | Quality | Wall time |
+|---|---:|---:|---:|---:|---:|
+| regression smoke | 62/62 | 62 | 57/58 eligible | 0.7943x | 20.5s |
+| v2 core64 | 660/660 | 660 | 496/660 | — | 328.4s |
+| v2 core32 | 660/660 | 660 | 520/660 | — | 281.3s |
+| v2 typed64 | 208/208 | 202 | 183/208 | — | 121.9s |
+| v2 typed32 | 208/208 | 202 | 184/208 | — | 114.7s |
+| v2 typed16 | 208/208 | 202 | 184/208 | — | 114.5s |
+| v1 held-out balanced64 | 120/120 | 112 | 68/112 transformed | 1.5251x | 55.1s |
+
+Core panel detail:
+
+| Width/panel | Established | Exact <= reference | Quality |
+|---|---:|---:|---:|
+| core64 capabilities | 448/448 | 348/448 | 1.3324x |
+| core64 OSES-inspired | 190/190 | 126/190 | 1.9005x |
+| core64 regression | 22/22 | 22/22 | 1.0000x |
+| core32 capabilities | 448/448 | 351/448 | 1.2790x |
+| core32 OSES-inspired | 190/190 | 147/190 | 1.5407x |
+| core32 regression | 22/22 | 22/22 | 1.0000x |
+
+Typed panel detail:
+
+| Width | Boundaries exact | Regression | Validation exact/quality |
+|---|---:|---:|---:|
+| 64 | 175/200 at 1.0859x | 8/8 | 41/47 at 1.1061x |
+| 32 | 176/200 at 1.0647x | 8/8 | 26/31 at 1.1258x |
+| 16 | 176/200 at 1.0695x | 8/8 | 42/48 at 1.0355x |
+
+The strictly held-out v1 aggregate has 8/8 unchanged controls and 112/112
+strictly reduced transformed rows. Of the transformed rows, 68/112 meet the
+reference at `1.5251x` geometric-mean legacy quality. The seven suites consumed
+1,036.4 seconds of sequential wall time.
