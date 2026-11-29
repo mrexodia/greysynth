@@ -500,6 +500,18 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  ~equalities:[] ~ring_equalities ~linear_mba_equalities
                  !result candidate -> result := candidate
         | _ -> ());
+        (match ring_rectangle_factor_candidate cost !result with
+        | Some candidate
+          when Rewrite.accepts_compositional ~pass:"dag-ring-rectangle-factor"
+                 ~equalities:[] ~ring_equalities:[ !result, candidate ]
+                 !result candidate -> result := candidate
+        | _ -> ());
+        (match ring_complement_factor_candidate cost !result with
+        | Some (candidate, linear_mba_equalities, ring_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-ring-complement-factor"
+                 ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                 !result candidate -> result := candidate
+        | _ -> ());
         (match complement_product_candidate cost !result with
         | Some (candidate, linear_mba_equalities, ring_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-complement-product"

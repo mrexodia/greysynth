@@ -115,6 +115,16 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
         :: !candidates)
     (complement_product_candidate cost expression);
   Option.iter (fun candidate ->
+      candidates := ring "ring-rectangle-factor" candidate :: !candidates)
+    (ring_rectangle_factor_candidate cost expression);
+  Option.iter (fun (candidate, linear_mba_equalities, ring_equalities) ->
+      candidates :=
+        { expr = candidate; pass = "ring-complement-factor"; equalities = [];
+          ring_equalities; poly_equalities = []; linear_mba_equalities;
+          semilinear_mba_equalities = []; allow_equal_cost = false }
+        :: !candidates)
+    (ring_complement_factor_candidate cost expression);
+  Option.iter (fun candidate ->
       candidates :=
         { expr = candidate; pass = "bitwise-selector"; equalities = [];
           ring_equalities = []; poly_equalities = [];
@@ -906,7 +916,20 @@ let probe_low_width_opaque cost expression =
              |> List.sort (fun left right -> Int.compare (cost left) (cost right))
            with candidate :: _ -> Some candidate | [] -> None
          with _ -> None)
-    | _ -> None
+    | _ ->
+        (match Sample_evaluator.variables_of_expr expression with
+        | [ (name1, width1); (name2, width2) ] ->
+            let first = E.var name1 width1 name1 and second = E.var name2 width2 name2 in
+            let bit value = E.restrict ~lo:0 ~hi:0 value in
+            [ E.Xor; E.And; E.Or ]
+            |> List.map (fun operation ->
+                   E.unary (E.Uext (width - 1))
+                     (E.binary operation (bit first) (bit second)))
+            |> List.filter (fun candidate -> cost candidate < cost expression
+                                            && Rewrite.samples_agree expression candidate)
+            |> List.sort (fun a b -> Int.compare (cost a) (cost b))
+            |> List.find_opt (fun _ -> true)
+        | _ -> None)
 
 let () = probe_low_width_opaque_hook := probe_low_width_opaque
 

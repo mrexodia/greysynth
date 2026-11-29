@@ -4021,3 +4021,41 @@ quadratic transvection readouts 26/39, crossed-radix 7/18, dyadic norm carry
 capabilities misses the requested 300/448 target by five rows, while OSES and
 aggregate-only validation exceed their 100/190 and 74/124 targets. No
 individual validation case was inspected.
+
+## Round-95 final zero-family algebra
+
+Round 95 flattens selector XORs, associates nested mask conjunctions, adds
+complement-factor and rectangle-product pullout, generalizes unary complement
+cleanup, folds one-bit multiplication idempotence, and seeds two-variable
+low-bit probes. Complemented-XOR subtraction exposes additive nilpotent
+products to the existing mask proof. All candidates remain decidable or
+proof-gated; `test/round95_test.ml` and the complete warning-clean
+`DUNE_CONFIG__JOBS=1 make test` gate pass. The proof kernel is unchanged.
+
+Six mandatory development checks hit their bounds: selectors reach 27/31,
+complement factors 41/39, and dyadic cases 23/17. Additive cancellation reaches
+13 for `aead05b7af95db63`; `296f1795f3169170` remains at 161 rather than 22.
+
+Artifacts are `/tmp/r95-smoke/out.jsonl`, `/tmp/r95-v2-core64/out.jsonl`, and
+`/tmp/r95-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke preserves the
+all-time record: 62/62 strict, 57/58 exact, at `0.7892x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 302/448 (67.4%) | 440 | 1.4404x |
+| mba-oses-inspired-v2 | 190/190 | 104/190 (54.7%) | 190 | 1.8991x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 330/514 (64.2%) | 506 | 1.5519x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 76/124 (61.3%) | 124 | 1.6153x |
+
+Every core family now has at least one exact hit: cyclic controlled exchange
+reaches 1/8 and correlated divided difference remains 1/8. Core capabilities
+passes 300 exact at 302/448; OSES misses the requested 106/190 threshold by two
+rows. Crossed-radix reaches 8/18, dyadic norm carry 4/8, threshold triangles
+13/39, OSES dyadic quotient 13/39, and masked payload splicing 36/39. No
+individual validation case was inspected.

@@ -744,7 +744,7 @@ let partial_linear_sum_candidate cost expression =
           ring_equalities := linear_ring_edges @ !ring_equalities;
           Some (candidate, List.rev !ring_equalities, linear_equalities)
 
-let compound_borrow_candidate _cost expression =
+let compound_borrow_candidate cost expression =
   let rec flatten sign node result = match node with
     | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)
     | E.Binary { f = E.Minus; x; y; _ } ->
@@ -782,7 +782,7 @@ let compound_borrow_candidate _cost expression =
         | None -> ())
     | _ -> ()
   done;
-  !answer
+  if cost expression < 20 then None else !answer
 
 let unary_neg_cleanup_candidate cost expression =
   let candidate, rule = match expression with
@@ -792,8 +792,19 @@ let unary_neg_cleanup_candidate cost expression =
     | E.Binary { f = E.Mul; x = E.Unary { f = E.Minus; x = a; _ };
                  y = E.Unary { f = E.Minus; x = b; _ }; _ } ->
         Some (E.binary E.Mul a b), `Ring
+    | E.Unary { f = E.Minus;
+                x = E.Binary { f = E.Plus; x = one;
+                               y = E.Binary { f = E.Plus; x; y; _ }; _ }; _ }
+      when is_number Z.one one ->
+        Some (E.binary E.Minus (E.unary E.Not x) y), `Linear
     | E.Unary { f = E.Minus; x = E.Binary { f = E.Plus; x; y; _ }; _ }
       when is_number Z.one x -> Some (E.unary E.Not y), `Linear
+    | E.Unary { f = E.Minus;
+                x = E.Binary { f = E.Plus;
+                               x = E.Binary { f = E.Plus; x = one; y = x; _ };
+                               y; _ }; _ }
+      when is_number Z.one one ->
+        Some (E.binary E.Minus (E.unary E.Not x) y), `Linear
     | E.Unary { f = E.Minus; x = E.Binary { f = E.Plus; x; y; _ }; _ }
       when is_number Z.one y -> Some (E.unary E.Not x), `Linear
     | _ -> None, `Ring
@@ -1241,12 +1252,112 @@ let complement_product_candidate cost expression =
       (match combine x y with Some _ as result -> result | None -> combine y x)
   | _ -> None
 
+let ring_rectangle_factor_candidate cost expression =
+  let sign, body = match expression with
+    | E.Unary { f = E.Minus; x; _ } -> false, x
+    | value -> true, value
+  in
+  let rec flatten = function
+    | E.Binary { f = E.Plus; x; y; _ } -> flatten x @ flatten y
+    | term -> [ term ]
+  in
+  let terms = flatten body in
+  let product_parts = function
+    | E.Binary { f = E.Mul; x; y; _ } -> [ x, y; y, x ] | _ -> [] in
+  let unit_plus = function
+    | E.Binary { f = E.Plus; x; y; _ } when is_number Z.one x -> Some y
+    | E.Binary { f = E.Plus; x; y; _ } when is_number Z.one y -> Some x
+    | _ -> None in
+  let plus_parts = function
+    | E.Binary { f = E.Plus; x; y; _ } -> [ x, y; y, x ] | _ -> [] in
+  let answers = ref [] in
+  List.iter (fun unit_term ->
+    List.iter (fun (one_x, a) -> Option.iter (fun x ->
+      List.iter (fun cross -> List.iter (fun (y, same_x) ->
+        if E.is_equal x same_x then
+          List.iter (fun composite -> List.iter (fun (a_y, z) ->
+            plus_parts a_y |> List.iter (fun (same_a, same_y) ->
+              if E.is_equal a same_a && E.is_equal y same_y
+                 && List.exists (E.is_equal y) terms then
+                let factored = E.binary E.Mul (E.binary E.Plus a y)
+                    (E.binary E.Plus (E.binary E.Plus
+                       (constant (E.sizeof expression) Z.one) x) z) in
+                let candidate = if sign then factored else E.unary E.Minus factored in
+                if cost candidate < cost expression then answers := candidate :: !answers))
+            (product_parts composite)) terms)
+        (product_parts cross)) terms) (unit_plus one_x))
+      (product_parts unit_term)) terms;
+  !answers |> List.sort (fun a b -> Int.compare (cost a) (cost b))
+  |> List.find_opt (fun _ -> true)
+
+let ring_complement_factor_candidate cost expression =
+  let rec flatten sign node result = match node with
+    | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)
+    | E.Binary { f = E.Minus; x; y; _ } -> flatten (not sign) y (flatten sign x result)
+    | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) x result
+    | term -> (sign, term) :: result
+  in
+  let terms = flatten true expression [] |> List.rev |> Array.of_list in
+  let product_parts = function
+    | E.Binary { f = E.Mul; x; y; _ } -> [ x, y; y, x ]
+    | _ -> []
+  in
+  let answer = ref None in
+  for i = 0 to Array.length terms - 1 do
+    let sign_not, term = terms.(i) in
+    if sign_not && Option.is_none !answer then
+      List.iter (fun (factor, b) -> match factor with
+        | E.Unary { f = E.Not; x = a; _ } ->
+            for j = 0 to Array.length terms - 1 do
+              let sign_product, product = terms.(j) in
+              if i <> j && sign_product then
+                List.iter (fun (same_a, c) ->
+                  if E.is_equal same_a a then
+                    for k = 0 to Array.length terms - 1 do
+                      let sign_c, unit = terms.(k) in
+                      if k <> i && k <> j && sign_c && E.is_equal unit c then (
+                        let positive = E.binary E.Plus a
+                            (constant (E.sizeof expression) Z.one) in
+                        let candidate = E.binary E.Mul positive (E.binary E.Minus c b) in
+                        if cost candidate < cost expression then (
+                          let replacement = E.unary E.Minus positive in
+                          let rec bridge node =
+                            if E.is_equal node factor then replacement
+                            else match node with
+                              | E.Unary { f; x; _ } -> E.unary f (bridge x)
+                              | E.Binary { f; x; y; _ } -> E.binary f (bridge x) (bridge y)
+                              | value -> value
+                          in
+                          answer := Some (candidate, [ factor, replacement ],
+                                          [ bridge expression, candidate ]))
+                      )
+                    done) (product_parts product)
+            done
+        | _ -> ()) (product_parts term)
+  done;
+  !answer
+
 let bitwise_selector_candidate cost expression =
   let same = E.is_equal in
-  let xor_other value = function
-    | E.Binary { f = E.Xor; x; y; _ } when same x value -> Some y
-    | E.Binary { f = E.Xor; x; y; _ } when same y value -> Some x
-    | _ -> None
+  let rec xor_leaves result = function
+    | E.Binary { f = E.Xor; x; y; _ } when List.length result < 7 ->
+        xor_leaves (xor_leaves result x) y
+    | value -> value :: result
+  in
+  let remove value values =
+    let rec loop before = function
+      | head :: tail when same head value -> Some (List.rev_append before tail)
+      | head :: tail -> loop (head :: before) tail | [] -> None
+    in loop [] values
+  in
+  let xor_other value expression =
+    let remaining = ref (xor_leaves [] expression) and ok = ref true in
+    List.iter (fun leaf -> if !ok then match remove leaf !remaining with
+      | Some rest -> remaining := rest | None -> ok := false) (xor_leaves [] value);
+    if not !ok || !remaining = [] then None
+    else match !remaining with
+      | head :: tail -> Some (List.fold_left (E.binary E.Xor) head tail)
+      | [] -> None
   in
   let select fallback = function
     | E.Binary { f = E.And; x; y; _ } ->
@@ -1256,9 +1367,24 @@ let bitwise_selector_candidate cost expression =
         in
         (match parts with
         | Some (mask, selected) ->
-            let candidate = E.binary E.Or (E.binary E.And mask selected)
+            let basic = E.binary E.Or (E.binary E.And mask selected)
                 (E.binary E.And (E.unary E.Not mask) fallback) in
-            if cost candidate < cost expression then Some candidate else None
+            let associated = match fallback with
+              | E.Binary { f = E.And; x; y; _ } ->
+                  [ x, y; y, x ] |> List.map (fun (m1, payload) ->
+                    let pair = E.binary E.And m1 (E.unary E.Not mask) in
+                    let smaller = linear_candidates ~max_atoms:5 cost pair
+                      |> List.filter (fun candidate -> cost candidate < cost pair)
+                      |> List.sort (fun a b -> Int.compare (cost a) (cost b)) in
+                    let reduced = match smaller with head :: _ -> head | [] -> pair in
+                    E.binary E.Xor (E.binary E.And reduced payload)
+                      (E.binary E.And mask selected))
+              | _ -> []
+            in
+            basic :: associated
+            |> List.filter (fun candidate -> cost candidate < cost expression)
+            |> List.sort (fun a b -> Int.compare (cost a) (cost b))
+            |> List.find_opt (fun _ -> true)
         | None -> None)
     | _ -> None
   in

@@ -550,6 +550,14 @@ let rec peepholes evaluate expression =
     when is_number (Z.pred (Z.shift_left Z.one (E.sizeof base))) fill ->
       [ E.unary E.Not base ]
   | E.Unary { f = E.Minus;
+              x = E.Binary { f = E.Mul; x = factor;
+                             y = E.Binary { f = E.Minus; x = a; y = b; _ }; _ }; _ }
+  | E.Unary { f = E.Minus;
+              x = E.Binary { f = E.Mul;
+                             x = E.Binary { f = E.Minus; x = a; y = b; _ };
+                             y = factor; _ }; _ } ->
+      [ E.binary E.Mul factor (E.binary E.Minus b a) ]
+  | E.Unary { f = E.Minus;
               x = E.Binary { f = E.Plus; x = base; y = one; _ }; _ }
     when is_number Z.one one -> [ E.unary E.Not base ]
   | E.Unary { f = E.Not;
@@ -563,6 +571,18 @@ let rec peepholes evaluate expression =
     when Bitvector.is_fill fill -> [ E.unary E.Minus base ]
   | E.Unary { f = E.Not; x = E.Unary { f = E.Minus; x = base; _ }; _ } ->
       [ E.binary E.Minus base (integer (E.sizeof base) 1) ]
+  | E.Binary { f = E.Minus;
+               x = E.Binary { f = E.Xor; x = E.Unary { f = E.Not; x = a; _ };
+                              y = inner; _ };
+               y = E.Unary { f = E.Not; x = base; _ }; _ }
+  | E.Binary { f = E.Minus;
+               x = E.Binary { f = E.Xor; x = inner;
+                              y = E.Unary { f = E.Not; x = a; _ }; _ };
+               y = E.Unary { f = E.Not; x = base; _ }; _ } ->
+      [ E.binary E.Minus base (E.binary E.Xor a inner) ]
+  | E.Binary { f = E.Minus; x = E.Unary { f = E.Not; x = a; _ };
+               y = E.Unary { f = E.Not; x = b; _ }; _ } ->
+      [ E.binary E.Minus b a ]
   | E.Unary { f = E.Not; x = E.Binary { f = E.And; x; y; _ }; _ } ->
       let negate = function E.Unary { f = E.Not; x; _ } -> x
                           | value -> E.unary E.Not value in
@@ -579,6 +599,8 @@ let rec peepholes evaluate expression =
   | E.Unary { f = E.Minus;
               x = E.Binary { f = E.Plus; x; y; _ }; _ }
     when is_number Z.one y -> [ E.unary E.Not x ]
+  | E.Binary { f = E.Mul; x; y; _ }
+    when E.sizeof expression = 1 && same x y -> [ x ]
   | E.Binary { f = E.Mul; x = E.Unary { f = E.Minus; x = a; _ };
                y = E.Unary { f = E.Minus; x = b; _ }; _ } ->
       [ E.binary E.Mul a b ]
@@ -913,33 +935,6 @@ let rec peepholes evaluate expression =
         match constant_value x, constant_value y with
         | Some _, Some _ -> (try [ E.constant (evaluate expression 0) ] with _ -> [])
         | _ -> []
-      in
-      let compound_borrow () =
-        if f <> E.Minus then []
-        else match x, y with
-          | E.Binary { f = E.And; x = a; y = b; _ },
-            E.Binary { f = E.Minus; x = sum; y = tail; _ } ->
-              let rec terms = function
-                | E.Binary { f = E.Plus; x; y; _ } -> terms x @ terms y
-                | value -> [ value ]
-              in
-              let remove value values =
-                let rec loop before = function
-                  | head :: rest when same head value -> Some (List.rev_append before rest)
-                  | head :: rest -> loop (head :: before) rest | [] -> None
-                in loop [] values
-              in
-              (match remove a (terms sum) with
-              | Some rest -> (match remove b rest with
-                  | Some remaining when remaining <> [] ->
-                      let remainder = match remaining with
-                        | head :: rest -> List.fold_left (E.binary E.Plus) head rest
-                        | [] -> assert false in
-                      [ E.binary E.Minus (E.binary E.Minus tail remainder)
-                          (E.binary E.Or a b) ]
-                  | _ -> [])
-              | None -> [])
-          | _ -> []
       in
       let xor_delta () =
         let and_other source = function
@@ -2230,7 +2225,7 @@ let rec peepholes evaluate expression =
                 | _ -> [])
         | _ -> []
       in
-      folded @ compound_borrow () @ xor_delta () @ parity_xor () @ complement_product ()
+      folded @ xor_delta () @ parity_xor () @ complement_product ()
       @ boolean_factoring_candidates
       @ flat_concat_merge () @ bitwise_concat_factoring () @ limb_recombination ()
       @ shifted_uext_packing () @ wrap_extend ()
