@@ -638,7 +638,31 @@ let factor_group_candidate cost expression =
 let partial_linear_sum_candidate cost expression =
   if Greysynth_utils.Utils.dag_size_bounded ~limit:1024 expression > 1024 then None
   else
+    let protected = Nodes.create 32 in
+    let protect = function
+      | (E.Binary { f = (E.Plus | E.Minus); _ } as node) ->
+          Nodes.replace protected node ()
+      | _ -> ()
+    in
+    let rec inspect = function
+      | E.Unary { f = E.Not; x; _ } -> protect x; inspect x
+      | E.Binary { f = (E.And | E.Or | E.Xor); x; y; _ } ->
+          protect x; protect y; inspect x; inspect y
+      | E.Unary { x; _ } -> inspect x
+      | E.Binary { x; y; _ } -> inspect x; inspect y
+      | E.Ite { c; t; e; _ } -> inspect c; inspect t; inspect e
+      | _ -> ()
+    in
+    inspect expression;
+    let used_protected = ref
+      (match expression with
+       | E.Binary { f = E.Minus; x = E.Binary { f = E.And; _ };
+                    y = E.Binary { f = E.Minus; _ }; _ } -> true
+       | _ -> false) in
     let rec additive sign = function
+      | term when Nodes.mem protected term ->
+          used_protected := true;
+          [ if sign then term else E.unary E.Minus term ]
       | E.Binary { f = E.Plus; x; y; _ } -> additive sign x @ additive sign y
       | E.Binary { f = E.Minus; x; y; _ } -> additive sign x @ additive (not sign) y
       | E.Unary { f = E.Minus; x; _ } -> additive (not sign) x
@@ -666,7 +690,8 @@ let partial_linear_sum_candidate cost expression =
       let nonlinear_terms, linear_terms =
         List.partition nonlinear terms
       in
-      if nonlinear_terms = [] || linear_terms = [] then None
+      if linear_terms = [] || (nonlinear_terms = [] && not !used_protected)
+      then None
       else
         let sum = function
           | [] -> zeros (E.sizeof expression)
@@ -707,8 +732,10 @@ let partial_linear_sum_candidate cost expression =
           Option.value (ring_polynomial_candidate cost nonlinear_sum)
             ~default:nonlinear_sum
         in
-        let partitioned = E.binary E.Plus nonlinear_sum linear_sum in
-        let candidate = E.binary E.Plus simplified_nonlinear simplified_linear in
+        let partitioned = if nonlinear_terms = [] then linear_sum
+          else E.binary E.Plus nonlinear_sum linear_sum in
+        let candidate = if nonlinear_terms = [] then simplified_linear
+          else E.binary E.Plus simplified_nonlinear simplified_linear in
         if cost candidate >= cost expression then None
         else
           let ring_equalities = ref [ expression, partitioned ] in
@@ -716,6 +743,67 @@ let partial_linear_sum_candidate cost expression =
             ring_equalities := (nonlinear_sum, simplified_nonlinear) :: !ring_equalities;
           ring_equalities := linear_ring_edges @ !ring_equalities;
           Some (candidate, List.rev !ring_equalities, linear_equalities)
+
+let compound_borrow_candidate _cost expression =
+  let rec flatten sign node result = match node with
+    | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)
+    | E.Binary { f = E.Minus; x; y; _ } ->
+        flatten (not sign) y (flatten sign x result)
+    | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) x result
+    | term -> (sign, term) :: result
+  in
+  let terms = flatten true expression [] |> List.rev |> Array.of_list in
+  let used = Array.make (Array.length terms) false and answer = ref None in
+  for i = 0 to Array.length terms - 1 do
+    match terms.(i) with
+    | true, E.Binary { f = E.And; x = a; y = b; _ } when Option.is_none !answer ->
+        let find value =
+          let result = ref None in
+          for j = 0 to Array.length terms - 1 do
+            if i <> j && not used.(j) && not (fst terms.(j))
+               && E.is_equal (snd terms.(j)) value && Option.is_none !result
+            then result := Some j
+          done; !result
+        in
+        (match find a with
+        | Some ja -> used.(ja) <- true;
+            (match find b with
+            | Some jb ->
+                used.(i) <- true; used.(jb) <- true;
+                let values = ref [ E.unary E.Minus (E.binary E.Or a b) ] in
+                Array.iteri (fun index (sign, term) ->
+                    if not used.(index) then
+                      values := (if sign then term else E.unary E.Minus term) :: !values) terms;
+                let candidate = match List.rev !values with
+                  | head :: tail -> List.fold_left (E.binary E.Plus) head tail
+                  | [] -> assert false in
+                answer := Some candidate
+            | None -> used.(ja) <- false)
+        | None -> ())
+    | _ -> ()
+  done;
+  !answer
+
+let unary_neg_cleanup_candidate cost expression =
+  let candidate, rule = match expression with
+    | E.Binary { f = E.Plus; x = E.Unary { f = E.Minus; x = a; _ }; y = b; _ }
+    | E.Binary { f = E.Plus; x = b; y = E.Unary { f = E.Minus; x = a; _ }; _ } ->
+        Some (E.binary E.Minus b a), `Ring
+    | E.Binary { f = E.Mul; x = E.Unary { f = E.Minus; x = a; _ };
+                 y = E.Unary { f = E.Minus; x = b; _ }; _ } ->
+        Some (E.binary E.Mul a b), `Ring
+    | E.Unary { f = E.Minus; x = E.Binary { f = E.Plus; x; y; _ }; _ }
+      when is_number Z.one x -> Some (E.unary E.Not y), `Linear
+    | E.Unary { f = E.Minus; x = E.Binary { f = E.Plus; x; y; _ }; _ }
+      when is_number Z.one y -> Some (E.unary E.Not x), `Linear
+    | _ -> None, `Ring
+  in
+  match candidate with
+  | Some candidate when cost candidate <= cost expression ->
+      Some (candidate,
+            (if rule = `Ring then [ expression, candidate ] else []),
+            (if rule = `Linear then [ expression, candidate ] else []))
+  | _ -> None
 
 let boolean_pair_sum_candidate cost expression =
   let rec flatten sign node result =

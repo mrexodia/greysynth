@@ -205,6 +205,19 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         let result = ref rebuilt in
         if not !soft_stopped then
         (try
+        (match compound_borrow_candidate cost !result with
+        | Some candidate
+          when try_smt (fun () -> Rewrite.accepts ~allow_equal_cost:true ~timeout:0.25
+                 ~pass:"dag-compound-borrow" !result candidate) ->
+            result := candidate
+        | _ -> ());
+        (match unary_neg_cleanup_candidate cost !result with
+        | Some (candidate, ring_equalities, linear_mba_equalities)
+          when Rewrite.accepts_compositional ~allow_equal_cost:true
+                 ~pass:"dag-unary-neg-early" ~equalities:[]
+                 ~ring_equalities ~linear_mba_equalities !result candidate ->
+            result := candidate
+        | _ -> ());
         (match constant_cast_fold_candidate constants.eval !result with
         | Some candidate
           when try_smt (fun () ->
@@ -480,6 +493,13 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  try_smt (fun () -> Rewrite.accepts ~allow_equal_cost:true ~timeout:0.50
                    ~pass:"dag-peephole-pre-ring" !result candidate))
                (peepholes constants.eval !result));
+        (match unary_neg_cleanup_candidate cost !result with
+        | Some (candidate, ring_equalities, linear_mba_equalities)
+          when Rewrite.accepts_compositional ~allow_equal_cost:true
+                 ~pass:"dag-unary-neg-cleanup"
+                 ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                 !result candidate -> result := candidate
+        | _ -> ());
         (match complement_product_candidate cost !result with
         | Some (candidate, linear_mba_equalities, ring_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-complement-product"

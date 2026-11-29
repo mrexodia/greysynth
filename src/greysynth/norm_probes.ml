@@ -90,6 +90,22 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
   if Option.is_none bitsliced_fast then (
   List.iter (fun candidate -> candidates := direct "peephole" candidate :: !candidates)
     (peepholes constants.eval expression);
+  Option.iter (fun candidate ->
+      candidates :=
+        { expr = candidate; pass = "compound-borrow";
+          equalities = [ expression, candidate ];
+          ring_equalities = []; poly_equalities = [];
+          linear_mba_equalities = [];
+          semilinear_mba_equalities = []; allow_equal_cost = true }
+        :: !candidates)
+    (compound_borrow_candidate cost expression);
+  Option.iter (fun (candidate, ring_equalities, linear_mba_equalities) ->
+      candidates :=
+        { expr = candidate; pass = "unary-neg-cleanup"; equalities = [];
+          ring_equalities; poly_equalities = []; linear_mba_equalities;
+          semilinear_mba_equalities = []; allow_equal_cost = true }
+        :: !candidates)
+    (unary_neg_cleanup_candidate cost expression);
   Option.iter (fun (candidate, linear_mba_equalities, ring_equalities) ->
       candidates :=
         { expr = candidate; pass = "complement-product"; equalities = [];

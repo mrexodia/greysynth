@@ -3981,3 +3981,43 @@ validation improves from 29/47 at `1.3439x` to 32/47 at `1.1830x`; typed32
 validation is 18/31 at `1.2767x`. Exact counts reproduce perfectly across 64-
 and 32-bit tracks. The requested 150/200 exact target was not reached; no
 individual validation case was inspected.
+
+## Round-94/94B core algebra and masked-sum repair
+
+Round 94 adds positive-two XOR-delta support through the bilinear mask proof,
+compound additive-atom preservation, zero-SMT unary-negation cleanup, and a
+post-portfolio fixed-point polish that enables bit-zero pushdown/pull-out.
+Round 94B tightens pure-linear partial-sum eligibility to require an actually
+used protected operand, restoring masked payloads while retaining compound
+borrow recovery. Nested power-of-two mask proofs and low-mask bilinear cofactors
+remain compositional. `test/round94_test.ml` and the complete warning-clean
+`DUNE_CONFIG__JOBS=1 make test` gate pass; the proof kernel is unchanged.
+
+Focused development checks establish with zero unknowns: positive-two
+crossed-radix reaches 11, compound convolution 18, signed wrapping borrow 15,
+and dyadic cases 25/25. Unary-negation cleanup remains one node above target at
+23 rather than 22. The masked-payload regression row returns to 28.
+
+Artifacts are `/tmp/r94b-smoke/out.jsonl`, `/tmp/r94b-v2-core64/out.jsonl`, and
+`/tmp/r94b-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke sets a new quality
+record: 62/62 strict, 57/58 exact, at `0.7892x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 295/448 (65.8%) | 440 | 1.4568x |
+| mba-oses-inspired-v2 | 190/190 | 102/190 (53.7%) | 190 | 1.9421x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 321/514 (62.5%) | 506 | 1.5853x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 76/124 (61.3%) | 124 | 1.5944x |
+
+Masked payload splicing reaches 37/39 exact, projected-limb products 26/39,
+quadratic transvection readouts 26/39, crossed-radix 7/18, dyadic norm carry
+2/8, signed wrapping borrow 11/21, and OSES skew-cube products 9/18. Core
+capabilities misses the requested 300/448 target by five rows, while OSES and
+aggregate-only validation exceed their 100/190 and 74/124 targets. No
+individual validation case was inspected.

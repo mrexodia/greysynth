@@ -616,6 +616,13 @@ let rec peepholes evaluate expression =
             else E.unary (E.Uext (width - E.sizeof base)) base
         | _ -> E.restrict ~lo:0 ~hi:(width - 1) amount
       in
+      let bit_source = function
+        | E.Unary { f = E.Restrict { lo = 0; hi = 0 }; x = base; _ } ->
+            (match base with
+            | E.Unary { f = E.Restrict { lo = 0; _ }; x = wide; _ } -> Some wide
+            | _ -> Some base)
+        | _ -> None
+      in
       let guarded_lane = function
         | E.Binary { f = E.Concat; x = high;
                      y = E.Binary { f = E.Concat; x = E.Cst guard; y = low; _ }; _ }
@@ -709,6 +716,24 @@ let rec peepholes evaluate expression =
       in
       let composed =
         match f, x with
+        | E.Uext extension,
+          E.Binary { f = ((E.Plus | E.Minus | E.Mul | E.And | E.Or | E.Xor) as operation);
+                     x = left; y = right; _ }
+          when extension = E.sizeof expression - 1 ->
+            (match bit_source left, bit_source right with
+            | Some left, Some right
+              when E.sizeof left = E.sizeof expression
+                   && E.sizeof right = E.sizeof expression ->
+                [ E.binary E.And (integer (E.sizeof expression) 1)
+                    (E.binary operation left right) ]
+            | _ -> [])
+        | E.Uext extension, E.Unary { f = E.Not; x = value; _ }
+          when extension = E.sizeof expression - 1 ->
+            (match bit_source value with
+            | Some source when E.sizeof source = E.sizeof expression ->
+                [ E.binary E.And (integer (E.sizeof expression) 1)
+                    (E.unary E.Not source) ]
+            | _ -> [])
         | E.Restrict { lo; hi },
           E.Binary { f = E.Lsl;
                      x = E.Binary { f = E.Concat; x = upper; y = lower; _ };
@@ -848,6 +873,21 @@ let rec peepholes evaluate expression =
               (integer (E.sizeof mask) (Z.trailing_zeros value)) ]
         else [] in
       shifted @ [ E.ite condition (zeros (E.sizeof mask)) mask ]
+  | E.Binary { f = E.Minus;
+               x = E.Binary { f = E.Plus; x = left; y = right; _ };
+               y = E.Binary { f = E.Plus; x = a; y = b; _ }; _ }
+    when (match left with E.Binary { f = E.And; x; y; _ } ->
+            (same x a && same y b) || (same x b && same y a) | _ -> false)
+         || (match right with E.Binary { f = E.And; x; y; _ } ->
+            (same x a && same y b) || (same x b && same y a) | _ -> false) ->
+      let matches = function
+        | E.Binary { f = E.And; x; y; _ } ->
+            (same x a && same y b) || (same x b && same y a)
+        | _ -> false
+      in
+      if matches left then [ E.binary E.Minus right (E.binary E.Or a b) ]
+      else if matches right then [ E.binary E.Minus left (E.binary E.Or a b) ]
+      else []
   | E.Binary { f = E.And; x = E.Cst mask;
                y = E.Unary { f = (E.Uext _ | E.Sext _); x = child; _ }; _ }
     when Z.equal (Bitvector.value_of mask) Z.one ->
@@ -873,6 +913,33 @@ let rec peepholes evaluate expression =
         match constant_value x, constant_value y with
         | Some _, Some _ -> (try [ E.constant (evaluate expression 0) ] with _ -> [])
         | _ -> []
+      in
+      let compound_borrow () =
+        if f <> E.Minus then []
+        else match x, y with
+          | E.Binary { f = E.And; x = a; y = b; _ },
+            E.Binary { f = E.Minus; x = sum; y = tail; _ } ->
+              let rec terms = function
+                | E.Binary { f = E.Plus; x; y; _ } -> terms x @ terms y
+                | value -> [ value ]
+              in
+              let remove value values =
+                let rec loop before = function
+                  | head :: rest when same head value -> Some (List.rev_append before rest)
+                  | head :: rest -> loop (head :: before) rest | [] -> None
+                in loop [] values
+              in
+              (match remove a (terms sum) with
+              | Some rest -> (match remove b rest with
+                  | Some remaining when remaining <> [] ->
+                      let remainder = match remaining with
+                        | head :: rest -> List.fold_left (E.binary E.Plus) head rest
+                        | [] -> assert false in
+                      [ E.binary E.Minus (E.binary E.Minus tail remainder)
+                          (E.binary E.Or a b) ]
+                  | _ -> [])
+              | None -> [])
+          | _ -> []
       in
       let xor_delta () =
         let and_other source = function
@@ -2163,7 +2230,7 @@ let rec peepholes evaluate expression =
                 | _ -> [])
         | _ -> []
       in
-      folded @ xor_delta () @ parity_xor () @ complement_product ()
+      folded @ compound_borrow () @ xor_delta () @ parity_xor () @ complement_product ()
       @ boolean_factoring_candidates
       @ flat_concat_merge () @ bitwise_concat_factoring () @ limb_recombination ()
       @ shifted_uext_packing () @ wrap_extend ()

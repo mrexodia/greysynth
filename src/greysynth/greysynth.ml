@@ -958,7 +958,7 @@ let run_passes gt obf =
    with Timeout_exception ->
      g_has_timedout := true;
      _log_warn "greysynth" "timeout reached");
-  if !c_chs && size_of_expr !best >= 3 && size_of_expr !best <= 256
+  if size_of_expr !best >= 3 && size_of_expr !best <= 256
      && dag_size_bounded ~limit:256 !best <= 256
   then (
     let saved_timeout = !g_has_timedout and saved_total = !g_total_timeout
@@ -972,9 +972,15 @@ let run_passes gt obf =
         g_has_timedout := false;
         g_total_timeout := 0.;
         g_branch_deadline := None;
-        let deadline = Unix.gettimeofday () +. 0.08 in
-        best := Normalization.dag_bottom_up_simplify ~zero_smt:true
-            ~minimal:false ~deadline !best));
+        let deadline = Unix.gettimeofday () +. 0.40 in
+        let rounds = ref 0 and improving = ref true in
+        while !rounds < 3 && !improving && Unix.gettimeofday () < deadline do
+          incr rounds;
+          let before = !best in
+          best := Normalization.dag_bottom_up_simplify ~zero_smt:false
+              ~smt_budget:0.15 ~minimal:false ~deadline !best;
+          improving := not (Sexpr.Expr.is_equal !best before)
+        done));
   if not !g_has_timedout then
     (match Normalization.nonlinear_product_identity_candidate !best with
     | Some (candidate, equalities, linear_mba_equalities,
