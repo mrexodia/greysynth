@@ -4243,3 +4243,50 @@ feedback inverse 32/39, order-three readouts 15/18, and quadratic transvection
 OSES is one row below the requested 118/190. Cyclic controlled exchange measures 0/8 in this
 parallel run, so the zero-0%-family property was not retained. No individual
 validation case was inspected.
+
+## Milestone-100 comprehensive portability and held-out verification
+
+The unchanged `068359d` binary was independently replay-audited across five
+sequential suites (1,404 rows). Combined with its authoritative 660-row core64
+and 62-row smoke audits, Milestone 100 covers 2,126/2,126 established cases with
+zero refutations, unknowns, errors, or timeouts. Artifacts:
+
+```text
+/tmp/m100-v2-core32/out.jsonl
+/tmp/m100-v2-core32-score.txt
+/tmp/m100-v2-typed64/out.jsonl
+/tmp/m100-v2-typed64-score.txt
+/tmp/m100-v2-typed32/out.jsonl
+/tmp/m100-v2-typed32-score.txt
+/tmp/m100-v2-typed16/out.jsonl
+/tmp/m100-v2-typed16-score.txt
+/tmp/m100-v1-heldout/out.jsonl
+/tmp/m100-v1-heldout-score.txt
+```
+
+| Suite / panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| core32 capabilities | 448/448 | 346/448 (77.2%) | 448 | 1.2992x |
+| core32 OSES | 190/190 | 141/190 (74.2%) | 190 | 1.5534x |
+| core32 regression | 22/22 | 22/22 | 22 | 1.0000x |
+| typed64 boundaries | 200/200 | 175/200 (87.5%) | 194 | 1.0859x |
+| typed64 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed32 boundaries | 200/200 | 176/200 (88.0%) | 194 | 1.0651x |
+| typed32 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed16 boundaries | 200/200 | 176/200 (88.0%) | 194 | 1.0691x |
+| typed16 regression | 8/8 | 8/8 | 8 | 1.0000x |
+
+Core32 establishes 660/660 with all 660 strict; aggregate-only validation is
+100/125 exact at `1.2498x`. Typed64 establishes 208/208 with 175/200 boundaries
+exact and aggregate-only validation 41/47 at `1.1022x`. Typed32 and typed16 both
+reach 176/200 exact; their aggregate-only validation results are 26/31 at
+`1.1258x` and 42/48 at `1.0339x`, respectively. No individual validation case
+was inspected.
+
+The strictly held-out v1 balanced panel establishes 120/120 with zero
+refutations, unknowns, errors, or timeouts. All 8/8 controls remain unchanged,
+all 112/112 transformed rows strictly decrease, 67/112 meet the reference, and
+legacy quality is `1.5447x`. Compared with Milestone 92, held-out exact hits
+improve from 63/112 to 67/112 and quality from `1.6276x` to `1.5447x`. No
+individual held-out case, expression, identifier, output, or certificate was
+inspected.
