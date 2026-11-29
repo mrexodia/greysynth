@@ -3900,3 +3900,48 @@ Projected-limb products returns to 24/39 and dependent-feedback inverse to
 5/18 exact. The requested 285/448 core and 72/124 validation thresholds were
 missed by two and one rows respectively; no individual validation case was
 inspected.
+
+## Milestone-92 cross-width and held-out verification
+
+The unchanged `864850f` build was independently replay-audited on 1,404 rows
+across five sequential suites. Every row establishes with zero refutations,
+unknowns, errors, or timeouts. Artifacts:
+
+```text
+/tmp/m92-v2-typed64/out.jsonl
+/tmp/m92-v2-typed64-score.txt
+/tmp/m92-v2-typed32/out.jsonl
+/tmp/m92-v2-typed32-score.txt
+/tmp/m92-v2-typed16/out.jsonl
+/tmp/m92-v2-typed16-score.txt
+/tmp/m92-v2-core32/out.jsonl
+/tmp/m92-v2-core32-score.txt
+/tmp/m92-v1-heldout/out.jsonl
+```
+
+| Suite / panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| typed64 boundaries | 200/200 | 127/200 (63.5%) | 189 | 1.3817x |
+| typed64 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed32 boundaries | 200/200 | 127/200 (63.5%) | 189 | 1.3652x |
+| typed32 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed16 boundaries | 200/200 | 126/200 (63.0%) | 189 | 1.3691x |
+| typed16 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| core32 capabilities | 448/448 | 277/448 (61.8%) | 440 | 1.5610x |
+| core32 OSES | 190/190 | 109/190 (57.4%) | 190 | 1.7775x |
+| core32 regression | 22/22 | 22/22 | 22 | 1.0000x |
+
+Typed64 exactly preserves the Round-90 exact counts while improving boundaries
+quality from `1.3870x` to `1.3817x`. Typed32 reproduces 127/200 exact, and the
+unseen typed16 run differs by only one exact row at 126/200. Aggregate-only
+validation results are 29/47 at `1.3439x` for typed64, 15/31 at `1.7369x` for
+typed32, and 30/48 at `1.3082x` for typed16. Core32 aggregate-only validation
+is 80/125 at `1.3864x`. No individual validation case was inspected.
+
+The v1 balanced held-out panel was processed strictly in aggregate. It
+establishes 120/120 with zero refutations, unknowns, errors, or timeouts; all
+8/8 controls remain unchanged, all 112/112 transformed rows strictly decrease,
+63/112 meet the reference, and transformed legacy quality is `1.6276x`.
+Compared with Milestone 82, this improves exact hits from 53/112 to 63/112 and
+quality from `1.7315x` to `1.6276x`. No individual held-out case, expression,
+identifier, output, or certificate was inspected.
