@@ -583,6 +583,12 @@ let rec peepholes evaluate expression =
   | E.Binary { f = E.Minus; x = E.Unary { f = E.Not; x = a; _ };
                y = E.Unary { f = E.Not; x = b; _ }; _ } ->
       [ E.binary E.Minus b a ]
+  | E.Unary { f = E.Not;
+              x = E.Unary { f = E.Sext extension;
+                            x = E.Binary { f = E.Eq; x; y; _ }; _ }; _ } ->
+      if E.sizeof x = 1 && is_number Z.zero y then [ E.unary (E.Sext extension) x ]
+      else if E.sizeof y = 1 && is_number Z.zero x then [ E.unary (E.Sext extension) y ]
+      else []
   | E.Unary { f = E.Not; x = E.Binary { f = E.And; x; y; _ }; _ } ->
       let negate = function E.Unary { f = E.Not; x; _ } -> x
                           | value -> E.unary E.Not value in
@@ -756,6 +762,18 @@ let rec peepholes evaluate expression =
                 [ E.binary E.And (integer (E.sizeof expression) 1)
                     (E.unary E.Not source) ]
             | _ -> [])
+        | E.Restrict { lo = 0; hi },
+          E.Binary { f = ((E.Lsl | E.Lsr | E.Asr) as operation);
+                     x = E.Unary { f = extension; x = base; _ };
+                     y = E.Unary { f = E.Uext _; x = amount; _ }; _ }
+          when E.sizeof base = hi + 1 && E.sizeof amount < 30
+               && (1 lsl E.sizeof amount) <= hi + 1
+               && (match operation, extension with
+                   | E.Lsl, (E.Uext _ | E.Sext _)
+                   | E.Lsr, E.Uext _ | E.Asr, E.Sext _ -> true
+                   | _ -> false) ->
+            [ E.binary operation base
+                (E.unary (E.Uext (hi + 1 - E.sizeof amount)) amount) ]
         | E.Restrict { lo; hi },
           E.Binary { f = E.Lsl;
                      x = E.Binary { f = E.Concat; x = upper; y = lower; _ };
@@ -813,6 +831,9 @@ let rec peepholes evaluate expression =
             [ base ]
         | E.Uext outer, E.Unary { f = E.Uext inner; x = base; _ } ->
             [ E.unary (E.Uext (outer + inner)) base ]
+        | E.Sext outer,
+          E.Unary { f = E.Restrict { lo; hi }; x = (E.Binary { f = E.Asr; _ } as shifted); _ }
+          when lo = outer && hi = E.sizeof shifted - 1 -> [ shifted ]
         | E.Sext outer, E.Unary { f = E.Sext inner; x = base; _ } ->
             [ E.unary (E.Sext (outer + inner)) base ]
         | E.Sext extension,
@@ -910,6 +931,24 @@ let rec peepholes evaluate expression =
       if matches left then [ E.binary E.Minus right (E.binary E.Or a b) ]
       else if matches right then [ E.binary E.Minus left (E.binary E.Or a b) ]
       else []
+  | E.Binary { f = E.Eq;
+               x = E.Binary { f = (E.Xor | E.Minus); x = a; y = b; _ };
+               y = zero; _ }
+    when is_number Z.zero zero -> [ E.binary E.Eq a b ]
+  | E.Binary { f = E.Eq; x = zero;
+               y = E.Binary { f = (E.Xor | E.Minus); x = a; y = b; _ }; _ }
+    when is_number Z.zero zero -> [ E.binary E.Eq a b ]
+  | E.Binary { f = E.And;
+               x = E.Unary { f = E.Not;
+                             x = E.Unary { f = E.Sext _; x = condition; _ }; _ };
+               y = value; _ }
+    when E.sizeof condition = 1 ->
+      [ E.ite condition (zeros (E.sizeof value)) value ]
+  | E.Binary { f = E.And; x = value;
+               y = E.Unary { f = E.Not;
+                             x = E.Unary { f = E.Sext _; x = condition; _ }; _ }; _ }
+    when E.sizeof condition = 1 ->
+      [ E.ite condition (zeros (E.sizeof value)) value ]
   | E.Binary { f = E.And; x = E.Cst mask;
                y = E.Unary { f = (E.Uext _ | E.Sext _); x = child; _ }; _ }
     when Z.equal (Bitvector.value_of mask) Z.one ->
@@ -1035,6 +1074,24 @@ let rec peepholes evaluate expression =
               let operation, _, _ = List.hd parts in
               if not (List.for_all (fun (op, _, _) -> op = operation) parts) then []
               else
+                let adjacent high low = match high, low with
+                  | E.Unary { f = E.Restrict { lo = a; _ }; x = base; _ },
+                    E.Unary { f = E.Restrict { hi = d; _ }; x = other; _ } ->
+                      same base other && a = d + 1
+                  | _ -> false
+                in
+                let rec align previous_left previous_right result = function
+                  | [] -> List.rev result
+                  | (op, a, b) :: rest ->
+                      let normal = (match previous_left with Some p -> adjacent p a | None -> false)
+                                   |> fun x -> (if x then 1 else 0)
+                                   + (match previous_right with Some p -> if adjacent p b then 1 else 0 | None -> 0) in
+                      let swapped = (match previous_left with Some p -> if adjacent p b then 1 else 0 | None -> 0)
+                                    + (match previous_right with Some p -> if adjacent p a then 1 else 0 | None -> 0) in
+                      if swapped > normal then align (Some b) (Some a) ((op,b,a)::result) rest
+                      else align (Some a) (Some b) ((op,a,b)::result) rest
+                in
+                let parts = align None None [] parts in
                 let merge values =
                   let simplify lo hi base =
                     if lo = 0 && hi = E.sizeof base - 1 then base
@@ -1050,8 +1107,10 @@ let rec peepholes evaluate expression =
                   in
                   loop false [] values
                 in
-                let left, left_changed = merge (List.map (fun (_, a, _) -> a) parts)
-                and right, right_changed = merge (List.map (fun (_, _, b) -> b) parts) in
+                let left_values = List.concat_map (fun (_, a, _) -> flatten [] a) parts
+                and right_values = List.concat_map (fun (_, _, b) -> flatten [] b) parts in
+                let left, left_changed = merge left_values
+                and right, right_changed = merge right_values in
                 if not left_changed && not right_changed then []
                 else
                   let concat = function
@@ -1214,6 +1273,44 @@ let rec peepholes evaluate expression =
           in combine x y @ combine y x
       in
       let boolean_factoring_candidates = boolean_factoring () in
+      let count_assembly () =
+        if f <> E.Plus && f <> E.Or && f <> E.Xor then []
+        else
+          let low = function
+            | E.Unary { f = E.Uext extension; x = bits; _ }
+              when extension = width - E.sizeof bits -> Some bits
+            | _ -> None
+          in
+          let high k = function
+            | E.Binary { f = E.And; x; y; _ } ->
+                let parse mask value = match constant_value mask, value with
+                  | Some mask, E.Unary { f = E.Sext _; x = bit; _ }
+                    when E.sizeof bit = 1
+                         && Z.equal (Bitvector.value_of mask) (Z.shift_left Z.one k) ->
+                      Some bit
+                  | Some mask, E.Unary { f = E.Not;
+                                         x = E.Unary { f = E.Sext _; x = bit; _ }; _ }
+                    when E.sizeof bit = 1
+                         && Z.equal (Bitvector.value_of mask) (Z.shift_left Z.one k) ->
+                      Some (E.unary E.Not bit)
+                  | _ -> None
+                in (match parse x y with Some _ as result -> result | None -> parse y x)
+            | E.Ite { c; t; e; _ } when E.sizeof c = 1 ->
+                if is_number (Z.shift_left Z.one k) t && is_number Z.zero e then Some c
+                else if is_number Z.zero t && is_number (Z.shift_left Z.one k) e
+                then Some (E.unary E.Not c) else None
+            | _ -> None
+          in
+          let combine low_term high_term = match low low_term with
+            | Some bits ->
+                let k = E.sizeof bits in
+                if k < width then Option.to_list (Option.map (fun bit ->
+                    E.unary (E.Uext (width - k - 1))
+                      (E.binary E.Concat bit bits)) (high k high_term))
+                else []
+            | None -> []
+          in combine x y @ combine y x
+      in
       let shifted_uext_packing () =
         if f <> E.Or && f <> E.Xor && f <> E.Plus then []
         else
@@ -1445,7 +1542,27 @@ let rec peepholes evaluate expression =
             done;
             !results
         in
-        flat_wrap () @ sext_subtraction ()
+        let carry_strip () = match f, x, y with
+          | E.Minus,
+            E.Binary { f = E.Plus;
+                       x = E.Unary { f = E.Uext left_ext; x = a; _ };
+                       y = E.Unary { f = E.Uext right_ext; x = b; _ }; _ },
+            E.Binary { f = E.Lsl; x = E.Unary { f = E.Uext _; x = carry; _ };
+                       y = E.Cst amount; _ }
+            when left_ext = right_ext && E.sizeof a = E.sizeof b
+                 && Z.equal (Bitvector.value_of amount) (Z.of_int (E.sizeof a)) ->
+              (match carry with
+              | E.Unary { f = E.Restrict { lo; hi };
+                          x = E.Binary { f = E.Plus;
+                                         x = E.Unary { f = E.Uext 1; x = aa; _ };
+                                         y = E.Unary { f = E.Uext 1; x = bb; _ }; _ }; _ }
+                when lo = E.sizeof a && hi = lo
+                     && ((same aa a && same bb b) || (same aa b && same bb a)) ->
+                  [ E.unary (E.Uext left_ext) (E.binary E.Plus a b) ]
+              | _ -> [])
+          | _ -> []
+        in
+        carry_strip () @ flat_wrap () @ sext_subtraction ()
         @ if f = E.Plus then
             wrapped_sub x y @ wrapped_sub y x
             @ wrapped_add x y @ wrapped_add y x
@@ -1822,7 +1939,7 @@ let rec peepholes evaluate expression =
           combine x y @ combine y x
       in
       let barrel_shift () =
-        if f <> E.Lsr && f <> E.Lsl && f <> E.Asr then []
+        if f <> E.Lsr && f <> E.Lsl && f <> E.Asr && f <> E.Rol && f <> E.Ror then []
         else
           let word_width = E.sizeof expression in
           if word_width < 4 || (word_width land (word_width - 1)) <> 0 then []
@@ -1859,6 +1976,15 @@ let rec peepholes evaluate expression =
                            y = zero; _ }
                 when f = E.Lsl && hi = half - 1 && same source other
                      && is_number Z.zero zero -> true
+              | E.Binary { f = operation; x = other; y = E.Cst amount; _ }
+                when (f = E.Rol || f = E.Ror) && operation = f && same source other
+                     && Z.equal (Bitvector.value_of amount) (Z.of_int half) -> true
+              | E.Binary { f = E.Concat;
+                           x = E.Unary { f = E.Restrict { lo = 0; hi = low_hi }; x = other; _ };
+                           y = E.Unary { f = E.Restrict { lo = high_lo; hi = top }; x = tail; _ }; _ }
+                when (f = E.Rol || f = E.Ror) && low_hi = half - 1
+                     && high_lo = half && top = word_width - 1
+                     && same source other && same source tail -> true
               | _ -> false
             in
             match count_source, x with
@@ -1872,10 +1998,12 @@ let rec peepholes evaluate expression =
         let shifted mask = function
           | E.Binary { f = E.Lsr;
                        x = E.Binary { f = E.Xor; x; y; _ }; y = amount; _ } ->
-              (match sign_mask mask with
-              | Some source when (same x mask && same y source)
-                                  || (same y mask && same x source) ->
+              let source = if same x mask then Some y else if same y mask then Some x else None in
+              (match sign_mask mask, source, mask with
+              | Some expected, Some source, _ when same expected source ->
                   [ E.binary E.Asr source amount ]
+              | _, Some source, E.Unary { f = E.Sext _; x = bit; _ }
+                when E.sizeof bit = 1 -> [ E.binary E.Asr source amount ]
               | _ -> [])
           | _ -> []
         in
@@ -1887,6 +2015,9 @@ let rec peepholes evaluate expression =
           | _ -> []
         in
         let condition = function
+          | E.Unary { f = E.Not;
+                      x = E.Unary { f = E.Sext _; x = cond; _ }; _ }
+            when E.sizeof cond = 1 -> Some (cond, false)
           | E.Unary { f = E.Sext _; x = cond; _ } when E.sizeof cond = 1 ->
               (match cond with
               | E.Unary { f = E.Not; x = base; _ } -> Some (base, false)
@@ -2188,6 +2319,12 @@ let rec peepholes evaluate expression =
                   else None
               | _ -> None
             in
+            let direct_sign_fill = match x, y with
+              | E.Unary { f = E.Sext _; x = bit; _ },
+                (E.Binary { f = E.Asr; _ } as shifted) when E.sizeof bit = 1 ->
+                  Some (E.unary (E.Sext (E.sizeof x)) shifted)
+              | _ -> None
+            in
             let sign_fill = match x, y with
               | E.Unary { f = E.Sext k;
                           x = E.Unary { f = E.Restrict { lo; hi }; x = source; _ }; _ },
@@ -2200,12 +2337,12 @@ let rec peepholes evaluate expression =
                   Some (0, source, amount)
               | _ -> None
             in
-            match split_rotate, split_shift, split_shift_tail, half_swap, sign_fill with
-            | Some candidate, _, _, _, _ -> [ candidate ]
-            | None, Some candidate, _, _, _ -> [ candidate ]
-            | None, None, Some candidate, _, _ -> [ candidate ]
-            | None, None, None, Some candidate, _ -> [ candidate ]
-            | None, None, None, None, Some (k, source, amount) ->
+            match direct_sign_fill, split_rotate, split_shift, split_shift_tail, half_swap, sign_fill with
+            | _, Some candidate, _, _, _, _ -> [ candidate ]
+            | _, None, Some candidate, _, _, _ -> [ candidate ]
+            | _, None, None, Some candidate, _, _ -> [ candidate ]
+            | _, None, None, None, Some candidate, _ -> [ candidate ]
+            | _, None, None, None, None, Some (k, source, amount) ->
                 let extension = k + 1 in
                 let extended_amount = match amount with
                   | E.Unary { f = E.Uext inner; x = base; _ } ->
@@ -2214,9 +2351,10 @@ let rec peepholes evaluate expression =
                 in
                 [ E.binary E.Asr (E.unary (E.Sext extension) source)
                     extended_amount ]
-            | None, None, None, None, None when is_number Z.zero x ->
+            | Some candidate, None, None, None, None, None -> [ candidate ]
+            | None, None, None, None, None, None when is_number Z.zero x ->
                 [ E.unary (E.Uext (E.sizeof x)) y ]
-            | None, None, None, None, None ->
+            | None, None, None, None, None, None ->
                 match x, y with
                 | E.Unary { f = E.Restrict a; x = lhs; _ },
                   E.Unary { f = E.Restrict b; x = rhs; _ }
@@ -2228,7 +2366,7 @@ let rec peepholes evaluate expression =
       folded @ xor_delta () @ parity_xor () @ complement_product ()
       @ boolean_factoring_candidates
       @ flat_concat_merge () @ bitwise_concat_factoring () @ limb_recombination ()
-      @ shifted_uext_packing () @ wrap_extend ()
+      @ count_assembly () @ shifted_uext_packing () @ wrap_extend ()
       @ signed_division () @ ite_cancellation ()
       @ split_limb_equality () @ split_limb_comparison () @ associated_boolean_sum ()
       @ mask_compositions () @ branchless_overshift () @ barrel_shift () @ sign_mask_shift ()
@@ -2366,6 +2504,11 @@ let rec peepholes evaluate expression =
           | E.Unary { f = E.Not; x = condition; _ }, _, _ -> [ E.ite condition e t ]
           | E.Binary { f = E.Diff; x; y; _ }, _, _ ->
               [ E.ite (E.binary E.Eq x y) e t ]
+          | E.Binary { f = E.Eq; x; y; _ }, _, _
+            when (E.sizeof x = 1 && is_number Z.zero y)
+                 || (E.sizeof y = 1 && is_number Z.zero x) ->
+              let condition = if E.sizeof x = 1 && is_number Z.zero y then x else y in
+              [ E.ite condition e t ]
           | condition, E.Ite { c = nested; t = yes; _ }, _ when same condition nested ->
               [ E.ite condition yes e ]
           | condition, _, E.Ite { c = nested; e = no; _ } when same condition nested ->
@@ -2390,6 +2533,30 @@ let rec peepholes evaluate expression =
                  && Z.geq (Z.mul (Z.of_int 2) (Bitvector.value_of modulus))
                       (Z.shift_left Z.one (E.sizeof value)) ->
               [ E.binary E.Umod value (E.constant modulus) ]
+          | _, E.Unary { f = E.Sext extension;
+                          x = E.Unary { f = E.Restrict { lo; hi }; x = base; _ }; _ },
+               E.Binary { f = E.Asr; x = other; y = amount; _ }
+            when same base other && lo = hi && lo = E.sizeof base - 1
+                 && extension = E.sizeof base - 1 ->
+              [ E.binary E.Asr base
+                  (E.ite c (integer (E.sizeof base) (E.sizeof base - 1)) amount) ]
+          | _, E.Binary { f = E.Asr; x = other; y = amount; _ },
+               E.Unary { f = E.Sext extension;
+                          x = E.Unary { f = E.Restrict { lo; hi }; x = base; _ }; _ }
+            when same base other && lo = hi && lo = E.sizeof base - 1
+                 && extension = E.sizeof base - 1 ->
+              [ E.binary E.Asr base
+                  (E.ite c amount (integer (E.sizeof base) (E.sizeof base - 1))) ]
+          | _, E.Binary { f = ((E.Lsl | E.Lsr | E.Asr | E.Rol | E.Ror) as operation);
+                             x = base; y = amount; _ }, other
+            when same base other ->
+              [ E.binary operation base
+                  (E.ite c amount (zeros (E.sizeof amount))) ]
+          | _, other, E.Binary { f = ((E.Lsl | E.Lsr | E.Asr | E.Rol | E.Ror) as operation);
+                                 x = base; y = amount; _ }
+            when same base other ->
+              [ E.binary operation base
+                  (E.ite c (zeros (E.sizeof amount)) amount) ]
           | _, E.Binary { f = left_op; x = common; y = left; _ },
                E.Binary { f = right_op; x = other; y = right; _ }
             when left_op = right_op && same common other ->

@@ -4059,3 +4059,41 @@ passes 300 exact at 302/448; OSES misses the requested 106/190 threshold by two
 rows. Crossed-radix reaches 8/18, dyadic norm carry 4/8, threshold triangles
 13/39, OSES dyadic quotient 13/39, and masked payload splicing 36/39. No
 individual validation case was inspected.
+
+## Round-96 typed Wave-7 compiler recovery
+
+Round 96 runs bounded DAG normalization for every small expression with at
+least six cost units, enabling the existing typed candidates in the real CLI
+pipeline. It adds generalized sign-mask arithmetic shifts, direct sign-fill
+concatenation, widened narrow-count shift unwrapping, full mask-select
+commutations, equality-to-zero cleanup, ITE shift/rotate factoring, high-bit
+count assembly, rotate half-stages, split-half sign reconstruction, and extended
+sum carry stripping. `test/round96_test.ml` covers 32-bit identities with
+independent replay. The external-backend timing check passed in isolation and
+the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate subsequently
+passed. The proof kernel is unchanged.
+
+Eight mandatory development checks hit their requested bounds. Remaining
+split-barrel and nested-limb checks improve but remain above target, including
+`ec396...` at 45, `0be02...` at 30, and the large nested carry cases at 94/114.
+
+Artifacts are `/tmp/r96-smoke/out.jsonl`, `/tmp/r96-v2-typed64/out.jsonl`,
+`/tmp/r96-v2-typed64-score.txt`, `/tmp/r96-v2-typed32/out.jsonl`, and
+`/tmp/r96-v2-typed32-score.txt`. Independent replay establishes all 478 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke sets a new record:
+62/62 strict, 57/58 exact, at `0.7835x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| typed64 boundaries | 200/200 | 155/200 (77.5%) | 191 | 1.1768x |
+| typed64 regression | 8/8 | 8/8 | 8 | 1.0000x |
+| typed32 boundaries | 200/200 | 155/200 (77.5%) | 191 | 1.1718x |
+| typed32 regression | 8/8 | 8/8 | 8 | 1.0000x |
+
+Typed count/cast/sign-fill and total division reach 100%; staggered field
+packing reaches 22/24, mixed-sort projection 17/18, predicate routing 19/24,
+and comparison consumers 18/24. Aggregate-only typed64 validation improves to
+35/47 at `1.1765x`; typed32 validation is 23/31 at `1.2498x`. Exact counts
+reproduce perfectly across 64- and 32-bit tracks. Decoded boundary placement
+remains the sole 0% typed family at 0/8, so the requested zero-0%-family target
+was not reached. No individual validation case was inspected.
