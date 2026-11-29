@@ -3721,3 +3721,37 @@ The final run exceeds the requested core thresholds: core capabilities is
 Dependent-feedback inverse reaches 23/39 exact, quadratic transvection readouts
 25/39, and projected-limb products 24/39. No individual validation case was
 inspected.
+
+## Round-88 typed Wave-4 cleanup
+
+Round 88 adds standalone flattened concatenation slice merging, reassociated
+XOR branchless-select recovery, arithmetic-right-shift participation in the
+conditional barrel stage, and width-independent division discovery with
+explicit extension/slice seeds for both source variables. Existing wrap/extend,
+concat factoring, and limb passes continue to compose with these additions.
+`test/round88_test.ml` exercises 32-bit flattened concatenation, reassociated
+selection, arithmetic barrel shifting, cross-width remainder recovery, and
+independent certificate replay. The complete warning-clean suite passes under
+`DUNE_CONFIG__JOBS=1 make test`; the proof kernel is unchanged.
+
+Artifacts are `/tmp/r88-smoke/out.jsonl`, `/tmp/r88-v2-typed64/out.jsonl`, and
+`/tmp/r88-v2-typed64-score.txt`. Independent replay establishes all 270 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.8107x`.
+
+| Typed panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-regression-v2 | 8/8 | 8/8 | 8 | 1.0000x |
+| mba-typed-boundaries-v2 | 200/200 | 120/200 (60.0%) | 189 | 1.4283x |
+
+| Typed split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 153/153 | 91/153 (59.5%) | 145 | 1.4449x |
+| regression | 8/8 | 8/8 | 8 | 1.0000x |
+| val | 47/47 | 29/47 (61.7%) | 44 | 1.3756x |
+
+Typed boundaries improves from 113/200 to 120/200 exact. Comparison flag
+consumers reaches 21/24 exact and predicate operand routing improves to
+`1.007x`. Aggregate-only validation improves from 26/47 at `1.3896x` to 29/47
+at `1.3756x`. The requested 140/200 typed-boundaries target was not reached; no
+individual validation case was inspected.

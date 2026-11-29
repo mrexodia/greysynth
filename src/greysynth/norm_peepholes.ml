@@ -580,6 +580,34 @@ let rec peepholes evaluate expression =
           if scaled_low y then
             [ E.binary E.Minus one (E.binary E.Xor y one) ] else []
       in
+      let flat_concat_merge () =
+        if f <> E.Concat then []
+        else
+          let rec flatten acc = function
+            | E.Binary { f = E.Concat; x; y; _ } -> flatten (flatten acc y) x
+            | leaf -> leaf :: acc
+          in
+          let leaves = flatten [] expression in
+          if List.length leaves < 2 || List.length leaves > 16 then []
+          else
+            let simplify lo hi base =
+              if lo = 0 && hi = E.sizeof base - 1 then base
+              else E.restrict ~lo ~hi base
+            in
+            let rec merge changed result = function
+              | E.Unary { f = E.Restrict { lo = a; hi = b }; x = base; _ }
+                :: E.Unary { f = E.Restrict { lo = c; hi = d }; x = other; _ }
+                :: rest when same base other && a = d + 1 ->
+                  merge true result (simplify c b base :: rest)
+              | head :: rest -> merge changed (head :: result) rest
+              | [] -> List.rev result, changed
+            in
+            let merged, changed = merge false [] leaves in
+            if not changed then [] else
+              match merged with
+              | head :: tail -> [ List.fold_left (E.binary E.Concat) head tail ]
+              | [] -> []
+      in
       let bitwise_concat_factoring () =
         if f <> E.Concat then []
         else
@@ -1239,7 +1267,7 @@ let rec peepholes evaluate expression =
         | _ -> []
       in
       let barrel_shift () =
-        if f <> E.Lsr && f <> E.Lsl then []
+        if f <> E.Lsr && f <> E.Lsl && f <> E.Asr then []
         else
           let word_width = E.sizeof expression in
           if word_width < 4 || (word_width land (word_width - 1)) <> 0 then []
@@ -1266,6 +1294,10 @@ let rec peepholes evaluate expression =
               | E.Unary { f = E.Uext extension;
                           x = E.Unary { f = E.Restrict { lo; hi }; x = other; _ }; _ }
                 when f = E.Lsr && extension = half && lo = half
+                     && hi = word_width - 1 && same source other -> true
+              | E.Unary { f = E.Sext extension;
+                          x = E.Unary { f = E.Restrict { lo; hi }; x = other; _ }; _ }
+                when f = E.Asr && extension = half && lo = half
                      && hi = word_width - 1 && same source other -> true
               | E.Binary { f = E.Concat;
                            x = E.Unary { f = E.Restrict { lo = 0; hi }; x = other; _ };
@@ -1331,20 +1363,40 @@ let rec peepholes evaluate expression =
         | E.Xor ->
             let select masked fallback =
               let parts = match masked with
-                | E.Binary { f = E.And;
-                             x = E.Binary { f = E.Xor; x = a; y = b; _ };
-                             y = mask; _ }
-                | E.Binary { f = E.And; x = mask;
-                             y = E.Binary { f = E.Xor; x = a; y = b; _ }; _ } ->
-                    Some (a, b, mask)
+                | E.Binary { f = E.And; x; y; _ } ->
+                    (match signed_condition y with
+                    | Some condition -> Some (x, condition)
+                    | None -> Option.map (fun condition -> y, condition)
+                                (signed_condition x))
                 | _ -> None
               in
+              let rec flatten acc = function
+                | E.Binary { f = E.Xor; x; y; _ } when List.length acc < 5 ->
+                    flatten (flatten acc x) y
+                | value -> value :: acc
+              in
+              let remove value values =
+                let rec loop before = function
+                  | head :: tail when same head value -> Some (List.rev_append before tail)
+                  | head :: tail -> loop (head :: before) tail
+                  | [] -> None
+                in loop [] values
+              in
               match parts with
-              | Some (a, b, mask) when same fallback b ->
-                  Option.map (fun condition -> E.ite condition a b) (signed_condition mask)
-              | Some (b, a, mask) when same fallback b ->
-                  Option.map (fun condition -> E.ite condition a b) (signed_condition mask)
-              | _ -> None
+              | Some (inner, condition) ->
+                  let remaining = ref (flatten [] inner) and ok = ref true in
+                  List.iter (fun leaf ->
+                      if !ok then match remove leaf !remaining with
+                        | Some rest -> remaining := rest | None -> ok := false)
+                    (flatten [] fallback);
+                  if not !ok || !remaining = [] then None
+                  else
+                    let a = match !remaining with
+                      | head :: tail -> List.fold_left (E.binary E.Xor) head tail
+                      | [] -> assert false
+                    in
+                    Some (E.ite condition a fallback)
+              | None -> None
             in
             List.filter_map Fun.id [ select x y; select y x ]
         | E.Or ->
@@ -1530,7 +1582,7 @@ let rec peepholes evaluate expression =
         | _ -> []
       in
       folded @ xor_delta () @ parity_xor () @ boolean_factoring_candidates
-      @ bitwise_concat_factoring () @ limb_recombination ()
+      @ flat_concat_merge () @ bitwise_concat_factoring () @ limb_recombination ()
       @ shifted_uext_packing () @ wrap_extend ()
       @ signed_division () @ ite_cancellation ()
       @ split_limb_equality () @ split_limb_comparison () @ associated_boolean_sum ()

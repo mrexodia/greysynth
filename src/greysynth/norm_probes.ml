@@ -875,6 +875,15 @@ let probe_narrow_divrem cost expression =
   if width < 2 || width > 8 || cost expression < 12 || cost expression > 256 then None
   else
     let atoms = Nodes.create 8 and saw_division = ref false in
+    let rec scan_division = function
+      | E.Binary { f = (E.Udiv | E.Sdiv | E.Umod | E.Smod); x; y; _ } ->
+          saw_division := true; scan_division x; scan_division y
+      | E.Unary { x; _ } -> scan_division x
+      | E.Binary { x; y; _ } -> scan_division x; scan_division y
+      | E.Ite { c; t; e; _ } -> scan_division c; scan_division t; scan_division e
+      | _ -> ()
+    in
+    scan_division expression;
     let atom node = if E.sizeof node = width then Nodes.replace atoms node () in
     let rec walk node =
       if E.sizeof node <> width then ()
@@ -882,7 +891,7 @@ let probe_narrow_divrem cost expression =
         | E.Cst _ -> ()
         | E.Unary { f = (E.Not | E.Minus); x; _ } -> walk x
         | E.Binary { f = (E.Udiv | E.Sdiv | E.Umod | E.Smod); x; y; _ } ->
-            saw_division := true; walk x; walk y
+            walk x; walk y
         | E.Binary { f = (E.Plus | E.Minus | E.Mul | E.And | E.Or | E.Xor);
                      x; y; _ } -> walk x; walk y
         | E.Binary { f = (E.Lsl | E.Lsr | E.Asr); x; y = E.Cst _; _ } -> walk x
@@ -905,6 +914,21 @@ let probe_narrow_divrem cost expression =
       match Sample_evaluator.variables_of_expr expression with
       | [ first_variable; second_variable ] ->
           let first = Nodes.create 8 and second = Nodes.create 8 in
+          let seed table (name, variable_width) =
+            let variable = E.var name variable_width name in
+            let values =
+              if variable_width = width then [ variable ]
+              else if variable_width < width then
+                [ E.unary (E.Uext (width - variable_width)) variable;
+                  E.unary (E.Sext (width - variable_width)) variable ]
+              else
+                [ E.restrict ~lo:0 ~hi:(width - 1) variable;
+                  E.restrict ~lo:(variable_width - width)
+                    ~hi:(variable_width - 1) variable ]
+            in
+            List.iter (fun value -> Nodes.replace table value ()) values
+          in
+          seed first first_variable; seed second second_variable;
           let rec collect node =
             if E.sizeof node = width && cost node <= 4 then
               match Sample_evaluator.variables_of_expr node with
