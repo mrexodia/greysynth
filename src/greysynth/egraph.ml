@@ -182,6 +182,7 @@ let cheapest graph ids =
 
 let verify_local ?(timeout_cap = 0.5) ~local_deadline
     (candidate : Normalization.local_candidate) lhs rhs =
+  let timeout_cap = min 0.5 timeout_cap in
   if not (Rewrite.samples_agree lhs rhs) then false
   else
     let timeout =
@@ -201,7 +202,21 @@ let verify_local ?(timeout_cap = 0.5) ~local_deadline
           || (E.is_equal left rhs && E.is_equal right lhs)
       | _ -> false
     in
+    let rec contains_mul depth = function
+      | _ when depth <= 0 -> false
+      | E.Binary { f = E.Mul; _ } -> true
+      | E.Unary { x; _ } -> contains_mul (depth - 1) x
+      | E.Binary { x; y; _ } ->
+          contains_mul (depth - 1) x || contains_mul (depth - 1) y
+      | E.Ite { c; t; e; _ } ->
+          contains_mul (depth - 1) c || contains_mul (depth - 1) t
+          || contains_mul (depth - 1) e
+      | _ -> false
+    in
+    let direct_cost = (size_of_expr lhs) * (size_of_expr rhs) in
     if timeout <= 0. then false
+    else if direct && candidate.pass = "egraph-oes" && direct_cost > 128
+            && (contains_mul 12 lhs || contains_mul 12 rhs) then false
     else if direct then
       let key = Rewrite.proof_key lhs rhs in
       let cached =

@@ -3684,3 +3684,40 @@ at `25.866x` to 2/18 at `19.306x`. Displaced nonlinear selectors improves from
 parallel panel exact counts remain below Round 86's best measurement, while all
 rows establish and strict counts are unchanged. Aggregate-only validation is
 65/124 at `1.8243x`; no individual validation case was inspected.
+
+## Round-87B replayability and bounded early AC
+
+Round 87B restores equal-cost DAG low-zero bridge exposure and the early
+bitwise-AC pass, guarded by `not minimal` and an original-expression cost cap of
+16,384 so multi-megabyte linear Tigress inputs retain their established fast
+path. E-graph direct SMT remains capped at 0.5 seconds; raw nonlinear
+`egraph-oes` edges whose multiplicative endpoint-complexity product exceeds 128
+are rejected rather than recorded, while compositional and decidable edges are
+unchanged. The named development replay case now proves compositionally with a
+2-second proof timeout. `tigress_lvl_8__target_1016` reaches cost 13 in the
+focused regression tests, and the complete warning-clean suite passes under
+`DUNE_CONFIG__JOBS=1 make test`. The proof kernel is unchanged.
+
+Artifacts are `/tmp/r87b2-smoke/out.jsonl`, `/tmp/r87b2-v2-core64/out.jsonl`,
+and `/tmp/r87b2-v2-core64-score.txt`. Core replay establishes 660/660 with zero
+refutations, unknowns, errors, or timeouts and 652 strict reductions. Smoke
+establishes 62/62 with 62 strict and 57/58 exact; its measured quality is
+`0.8107x`, which does not reproduce the requested `<= 0.800x` peak.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 275/448 (61.4%) | 440 | 1.5374x |
+| mba-oses-inspired-v2 | 190/190 | 92/190 (48.4%) | 190 | 2.0904x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 297/514 (57.8%) | 506 | 1.6922x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 70/124 (56.5%) | 124 | 1.6541x |
+
+The final run exceeds the requested core thresholds: core capabilities is
+275/448, OSES-inspired is 92/190, and aggregate-only validation is 70/124.
+Dependent-feedback inverse reaches 23/39 exact, quadratic transvection readouts
+25/39, and projected-limb products 24/39. No individual validation case was
+inspected.

@@ -459,6 +459,19 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
           when Rewrite.accepts_compositional ~pass:"dag-poly-mod2w"
                  ~equalities ~poly_equalities !result candidate -> result := candidate
         | _ -> ());
+        if not minimal && expression_cost <= 16_384 then
+          (match !result with
+          | E.Binary { f = (E.Plus | E.Minus | E.Mul | E.And | E.Or | E.Xor); _ }
+            when cost !result <= 512 && !bitwise_ac_calls < 32 ->
+              (match recursive_bitwise_ac_candidate !result with
+              | Some (candidate, linear_mba_equalities, ring_equalities) ->
+                  incr bitwise_ac_calls;
+                  if Rewrite.accepts_compositional ~allow_equal_cost:true
+                       ~pass:"dag-bitwise-ac-pre-low-zero" ~equalities:[]
+                       ~linear_mba_equalities ~ring_equalities !result candidate
+                  then result := candidate
+              | None -> ())
+          | _ -> ());
         if cost !result <= 512 then
           Option.iter (fun candidate -> result := candidate)
             (List.find_opt
@@ -470,7 +483,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         | E.Binary { f = (E.Mul | E.Minus); _ } when cost !result <= 2048 ->
             (match low_zero_algebra_candidate cost !result with
             | Some (candidate, equalities, ring_equalities)
-              when Rewrite.accepts_compositional ~timeout:2.0
+              when Rewrite.accepts_compositional ~timeout:2.0 ~allow_equal_cost:true
                      ~pass:"dag-low-zero-algebra"
                      ~equalities ~ring_equalities !result candidate ->
                 result := candidate
