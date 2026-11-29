@@ -917,10 +917,14 @@ let rec peepholes evaluate expression =
       [ E.unary E.Not (E.binary E.Mul (E.constant coefficient) body) ]
   | E.Binary { f = E.Plus; x = E.Cst fill;
                y = E.Binary { f = E.Minus; x = a; y = b; _ }; _ }
-    when Bitvector.is_fill fill -> [ E.binary E.Plus a (E.unary E.Not b) ]
+    when Bitvector.is_fill fill
+         && (match b with E.Binary { f = (E.Plus | E.Minus | E.Mul); _ } -> false | _ -> true) ->
+      [ E.binary E.Plus a (E.unary E.Not b) ]
   | E.Binary { f = E.Plus; x = E.Binary { f = E.Minus; x = a; y = b; _ };
                y = E.Cst fill; _ }
-    when Bitvector.is_fill fill -> [ E.binary E.Plus a (E.unary E.Not b) ]
+    when Bitvector.is_fill fill
+         && (match b with E.Binary { f = (E.Plus | E.Minus | E.Mul); _ } -> false | _ -> true) ->
+      [ E.binary E.Plus a (E.unary E.Not b) ]
   | E.Binary { f = E.Plus; x = E.Cst fill;
                y = E.Binary { f = E.Mul; x = E.Cst coefficient; y = body; _ }; _ }
   | E.Binary { f = E.Plus;
@@ -1914,16 +1918,20 @@ let rec peepholes evaluate expression =
         | _ -> false
       in
       let complement_offsets () =
+        let safe_not_target = function
+          | E.Binary { f = (E.Plus | E.Minus | E.Mul); _ } -> false
+          | _ -> true
+        in
         match f, x, y with
         | E.Plus, E.Unary { f = E.Not; x = base; _ }, one
           when is_number Z.one one -> [ E.unary E.Minus base ]
         | E.Plus, one, E.Unary { f = E.Not; x = base; _ }
           when is_number Z.one one -> [ E.unary E.Minus base ]
         | E.Minus, E.Unary { f = E.Minus; x = base; _ }, one
-          when is_number Z.one one -> [ E.unary E.Not base ]
+          when is_number Z.one one && safe_not_target base -> [ E.unary E.Not base ]
         | E.Minus, fill, base
-          when is_number (Z.pred (Z.shift_left Z.one width)) fill ->
-            [ E.unary E.Not base ]
+          when is_number (Z.pred (Z.shift_left Z.one width)) fill
+               && safe_not_target base -> [ E.unary E.Not base ]
         | _ -> []
       in
       let null_falling_factorial () =

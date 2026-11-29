@@ -4328,3 +4328,44 @@ reaches 34/39, quadratic transvection and dependent-feedback inverse 32/39,
 linear overlap 36/39, threshold triangles 26/39, and cyclic controlled exchange
 retains 1/8 exact. Aggregate-only validation sets records at 91/124 and
 `1.4786x`; no individual validation case was inspected.
+
+## Round-101B late complement-offset scheduling
+
+Round 101B removes complement-offset rewriting from DAG normalization and local
+candidate enumeration. A bounded, timeout-exempt zero-SMT bottom-up post-pass
+now runs only after normalization, synthesis, and cleanup have converged. It
+rejects arithmetic products and additive/subtractive trees as complement
+targets, preventing early `~Mul` and `~(Plus/Minus)` barriers. A ring-replayed
+signed-add cleanup removes double-negation structure introduced by late
+folding. Existing complement peepholes use the same target restriction.
+
+The 17-case development gate establishes and independently replays every row
+with no refutations, unknowns, errors, or timeouts. Sixteen requested bounds
+pass, including all nine recovered regression classes except the remaining
+`2b8b...` three-input factored carry (`101`, target `39`). Recovered highlights
+include order-three rows at `17/21/21`, signed-borrow rows at `14/14`, factored
+delta rows at `51/33/27/29`, and all complement/mask/negated-factor targets.
+
+The warning-clean serialized `DUNE_CONFIG__JOBS=1 make test` gate passes.
+Artifacts are `/tmp/r101b-smoke/out.jsonl`,
+`/tmp/r101b-v2-core64/out.jsonl`, and `/tmp/r101b-v2-core64-score.txt`.
+Independent replay establishes all 722 rows with zero refutations, unknowns,
+errors, or timeouts; every row strictly decreases. Smoke remains 57/58 exact at
+`0.7931x`.
+
+| Round-101B core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 349/448 (77.9%) | 448 | 1.3249x |
+| mba-oses-inspired-v2 | 190/190 | 130/190 (68.4%) | 190 | 1.8167x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Round-101B core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 389/514 (75.7%) | 514 | 1.4502x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 90/124 (72.6%) | 124 | 1.4779x |
+
+Compared with Round 101, core capabilities recovers five exact hits and dev
+recovers six. OSES retains 130/190. Signed wrapping borrow returns to 15/21,
+threshold XOR-product triangles to 29/39, and interacting product convolutions
+to 24/39. Aggregate-only validation was not inspected case-by-case.

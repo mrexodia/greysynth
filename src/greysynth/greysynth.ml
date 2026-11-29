@@ -989,6 +989,55 @@ let run_passes gt obf =
              ~equalities ~ring_equalities ~linear_mba_equalities
              ~semilinear_mba_equalities !best candidate -> best := candidate
     | _ -> ());
+  let post_complement expression =
+    let memo = Sexpr.BvTbl.create 128 in
+    let rec visit node = match Sexpr.BvTbl.find_opt memo node with
+      | Some value -> value
+      | None ->
+          let rebuilt = match node with
+            | Sexpr.Expr.Unary { f; x; _ } -> Sexpr.Expr.unary f (visit x)
+            | Sexpr.Expr.Binary { f; x; y; _ } -> Sexpr.Expr.binary f (visit x) (visit y)
+            | Sexpr.Expr.Ite { c; t; e; _ } -> Sexpr.Expr.ite (visit c) (visit t) (visit e)
+            | value -> value
+          in
+          let result = match Normalization.complement_offset_candidate size_of_expr rebuilt with
+            | Some (candidate, ring_equalities, linear_mba_equalities)
+              when Rewrite.accepts_compositional ~allow_equal_cost:true
+                     ~pass:"final-complement-offset" ~equalities:[]
+                     ~ring_equalities ~linear_mba_equalities rebuilt candidate -> candidate
+            | _ -> rebuilt
+          in
+          let result = match result with
+            | Sexpr.Expr.Binary { f = Sexpr.Expr.Plus;
+                  x = Sexpr.Expr.Unary { f = Sexpr.Expr.Minus; x = sub; _ };
+                  y = add; _ }
+            | Sexpr.Expr.Binary { f = Sexpr.Expr.Plus; x = add;
+                  y = Sexpr.Expr.Unary { f = Sexpr.Expr.Minus; x = sub; _ }; _ } ->
+                let candidate = Sexpr.Expr.binary Sexpr.Expr.Minus add sub in
+                if Rewrite.accepts_compositional ~pass:"final-signed-add-cleanup"
+                     ~equalities:[] ~ring_equalities:[ result, candidate ] result candidate
+                then candidate else result
+            | _ -> result
+          in
+          let result = match Normalization.three_xor_delta_candidate size_of_expr result with
+            | Some (candidate, linear_mba_equalities, ring_equalities)
+              when Rewrite.accepts_compositional ~pass:"final-three-xor-delta"
+                     ~equalities:[] ~ring_equalities ~linear_mba_equalities result candidate ->
+                candidate
+            | _ -> result
+          in Sexpr.BvTbl.add memo node result; result
+    in visit expression
+  in
+  let saved_timeout = !g_total_timeout
+  and saved_deadline = !g_branch_deadline
+  and was_timed_out = !g_has_timedout in
+  g_total_timeout := 0.;
+  g_branch_deadline := None;
+  g_has_timedout := false;
+  (try best := post_complement !best
+   with Timeout_exception -> g_has_timedout := was_timed_out);
+  g_total_timeout := saved_timeout;
+  g_branch_deadline := saved_deadline;
   !best
 
 (* ── Reporting ─────────────────────────────────────────────────── *)

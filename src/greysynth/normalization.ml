@@ -205,12 +205,6 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         let result = ref rebuilt in
         if not !soft_stopped then
         (try
-        (match complement_offset_candidate cost !result with
-        | Some (candidate, ring_equalities, linear_mba_equalities)
-          when Rewrite.accepts_compositional ~allow_equal_cost:true
-                 ~pass:"dag-complement-offset" ~equalities:[]
-                 ~ring_equalities ~linear_mba_equalities !result candidate -> result := candidate
-        | _ -> ());
         (match mask_conjunction_candidate cost !result with
         | Some (candidate, linear_mba_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-mask-conjunction" ~equalities:[]

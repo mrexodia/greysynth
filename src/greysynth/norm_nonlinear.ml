@@ -838,7 +838,12 @@ let complement_offset_candidate cost expression =
         for j=0 to Array.length terms-1 do
           if i<>j && Option.is_none !answer then
             let term_sign, body = terms.(j) in
-            if (constant_sign && term_sign) || ((not constant_sign) && not term_sign) then (
+            let eligible = match body with
+              | E.Binary { f = (E.Plus | E.Minus | E.Mul); _ } -> false
+              | _ -> cost body <= 16
+            in
+            if eligible && ((constant_sign && term_sign)
+                            || ((not constant_sign) && not term_sign)) then (
               let replacement = if constant_sign then E.unary E.Minus (E.unary E.Not body)
                 else E.unary E.Not body in
               let pair_lhs = E.binary E.Plus
@@ -954,9 +959,22 @@ let three_xor_delta_candidate cost expression =
                 List.iter (fun (yy,zz) ->
                   if (E.is_equal y yy && E.is_equal z zz)
                      || (E.is_equal y zz && E.is_equal z yy)
-                  then triples := (x,y,z) :: !triples) (or_parts yz))
+                  then triples := (x,y,z,None) :: !triples) (or_parts yz))
                 (and_parts first)) (and_parts second)) (or_parts majority);
-          !triples |> List.filter_map (fun (x,y,z) ->
+          let rec leaves result = function
+            | E.Binary { f = (E.And | E.Or); x; y; _ } ->
+                leaves (leaves result x) y
+            | value -> value :: result
+          in
+          let atoms = leaves [] majority |> List.sort_uniq E.compare in
+          (match atoms with
+          | [x;y;z] ->
+              let canonical_majority = E.binary E.Or
+                  (E.binary E.And x (E.binary E.Or y z)) (E.binary E.And y z) in
+              if Rewrite.samples_agree majority canonical_majority then
+                triples := (x,y,z,Some canonical_majority) :: !triples
+          | _ -> ());
+          !triples |> List.filter_map (fun (x,y,z,majority_bridge) ->
             let expanded = E.binary E.Plus x (E.binary E.Plus y z) in
             if not (Rewrite.samples_agree sum expanded) then None else
             let canonical = E.binary E.Minus expanded
@@ -975,19 +993,33 @@ let three_xor_delta_candidate cost expression =
                 let triples = [x,y,z; x,z,y; y,z,x] in
                 List.find_map (fun (first,second,rest) ->
                   List.find_map (fun (m,a) ->
-                    List.find_map (fun (mm,b) -> if not (E.is_equal m mm) then None else
+                    List.find_map (fun (mm,b) ->
+                      let factor_bridge = if E.is_equal m mm then Some []
+                        else if Rewrite.samples_agree m mm then Some [mm,m] else None in
+                      Option.bind factor_bridge (fun factor_bridge ->
                       List.find_map (fun (e1,r) -> if not (E.is_equal r rest) then None else
                         List.find_map (fun (em,s) -> if not (E.is_equal em m) then None else
                           let ab=E.binary E.Plus a b in
                           let mab=E.binary E.Mul m ab in
-                          let xy=E.binary E.Plus first second in
-                          Some ([s,ab], [mab,xy;E.binary E.Plus xy rest,expanded]))
-                          (factors e1)) sum_parts) (factors second)) (factors first)) triples
+                          let second'=E.binary E.Mul m b in
+                          let xy=E.binary E.Plus first second' in
+                          let associated=E.binary E.Plus first
+                              (E.binary E.Plus second' rest) in
+                          Some (factor_bridge @ [s,ab],
+                                [mab,xy;E.binary E.Plus xy rest,associated]))
+                          (factors e1)) sum_parts)) (factors second)) (factors first)) triples
               in
-              if ring_ok then Some (candidate,[canonical,candidate],[sum,expanded])
+              let identity_edges = match majority_bridge with
+                | None -> [canonical,candidate]
+                | Some canonical_majority ->
+                    let canonical' = E.binary E.Minus expanded
+                        (E.binary E.Mul (constant width (Z.of_int 2)) canonical_majority) in
+                    [majority,canonical_majority;canonical',candidate]
+              in
+              if ring_ok then Some (candidate,identity_edges,[sum,expanded])
               else (match factor_proof () with
-                | Some (linear,rings) -> Some(candidate,(canonical,candidate)::linear,rings)
-                | None -> Some(candidate,[canonical,candidate;sum,expanded],[]))
+                | Some (linear,rings) -> Some(candidate,identity_edges @ linear,rings)
+                | None -> Some(candidate,identity_edges @ [sum,expanded],[]))
             else None) |> List.sort (fun (a,_,_) (b,_,_) -> Int.compare (cost a) (cost b))
           |> List.find_opt (fun _ -> true))
   | _ -> None
