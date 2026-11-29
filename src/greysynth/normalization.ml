@@ -335,6 +335,12 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                         ~semilinear_mba_equalities !result candidate) ->
             result := candidate
         | _ -> ());
+        (match common_factor_ring_cancel_candidate cost !result with
+        | Some candidate
+          when Rewrite.accepts_compositional ~pass:"dag-common-factor-ring-cancel"
+                 ~equalities:[] ~ring_equalities:[!result,candidate]
+                 !result candidate -> result := candidate
+        | _ -> ());
         (match common_factor_pullout_candidate cost !result with
         | Some candidate
           when Rewrite.accepts_compositional ~pass:"dag-factor-pullout"

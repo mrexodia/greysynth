@@ -4509,3 +4509,63 @@ validation gains eight, and total exact hits rise from 496/660 to 532/660.
 Displaced nonlinear selectors jumps from 8/39 to 37/39 exact at `0.971x`, and
 cyclic controlled exchange rises from 1/8 to 3/8 at `1.416x`. No individual
 validation case was inspected.
+
+## Round 104 Engine 2: 2-adic ideals and ring cancellation
+
+Round 104 adds width-polymorphic high-mask and square-zero-ideal reasoning.
+`high_mask_ideal_cancel_candidate` recognizes additive differences between
+high-masked bases and ideal perturbations, normalizes commuted and reassociated
+sums, proves ideal membership with `low_zero_mask_proof`, uses a masked
+no-carry bridge, and finishes by ring normalization. A general common-factor
+ring cancellation pass flattens additive and multiplicative AC structure,
+factors shared opaque products, simplifies the residual with sparse ring
+normalization, and rebuilds a strictly smaller product. This collapses all six
+focused OSES dyadic quotient cases to their 22--31 node references.
+
+The ideal complement pass handles `(P + H) * A + H * B` when `A + B = 0`,
+including flattened shared-factor products and semilinear constant-mask
+complements. Low-zero analysis now memoizes DAG valuations and AC canonical
+forms, understands low-slice subtraction, recognizes masked-complement deltas,
+and supports a bounded early top-down low-zero attempt before expensive
+bottom-up work. Final cleanup retries high-mask, complement, masked-delta, and
+common-factor candidates transactionally. All accepted edges use existing SMT,
+ring, linear-MBA, semilinear-MBA, and low-zero rules;
+`src/proof/rewrite_proof.ml` remains unchanged.
+
+`test/round104_test.ml` exercises high-mask annihilation, ideal complement
+factoring, low-slice valuation, square-zero products, negative borrow and
+non-nilpotent boundaries, widths 8/16/32/64, and independent replay.
+`make test-fast` passes. The complete warning-clean
+`DUNE_CONFIG__JOBS=1 make test` gate passes after one contention-sensitive
+retry involving the known Tigress and low-zero timeout tests.
+
+The 12-case development gate establishes and independently replays every row
+with zero refutations, unknowns, errors, or audit timeouts. Seven requested
+bounds pass: all six OSES dyadic targets reach exact costs `25/31/30/30/22/31`,
+and `54a2f25a...` reaches 11. Five crossed-radix cases remain timeout-limited.
+
+Proof-first artifacts are `/tmp/r104-smoke/out.jsonl` and
+`/tmp/r104-v2-core64/out.jsonl`; score output is
+`/tmp/r104-v2-core64-score.txt`. Smoke establishes 62/62 strict reductions,
+57/58 eligible exact, and retains the `0.7874x` record with zero refutations,
+unknowns, errors, or audit timeouts in 21.9 seconds.
+
+| Round-104 core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 384/448 (85.7%) | 448 | 1.1418x |
+| mba-oses-inspired-v2 | 190/190 | 136/190 (71.6%) | 190 | 1.7004x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Round-104 core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 421/514 (81.9%) | 514 | 1.2682x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 99/124 (79.8%) | 124 | 1.3605x |
+
+Core64 establishes 660/660 with 660 strict reductions and zero refutations,
+unknowns, errors, or audit timeouts in 346.9 seconds. Relative to Round 103,
+OSES gains 11 exact hits, aggregate-only validation gains two, dev gains eight,
+and total exact hits rise from 532/660 to 542/660. OSES dyadic quotient products
+jumps from 15/39 to 26/39 exact and improves from `3.040x` to `1.775x`.
+Crossed-radix exact count remains 7/18 while quality improves from `9.863x` to
+`8.858x`. No individual validation case was inspected.

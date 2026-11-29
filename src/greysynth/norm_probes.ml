@@ -174,6 +174,9 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
         :: !candidates)
     (complement_product_candidate cost expression);
   Option.iter (fun candidate ->
+      candidates := ring "common-factor-ring-cancel" candidate :: !candidates)
+    (common_factor_ring_cancel_candidate cost expression);
+  Option.iter (fun candidate ->
       candidates := ring "ring-rectangle-factor" candidate :: !candidates)
     (ring_rectangle_factor_candidate cost expression);
   Option.iter (fun (candidate, linear_mba_equalities, ring_equalities) ->

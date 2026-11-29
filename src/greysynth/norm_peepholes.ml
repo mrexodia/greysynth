@@ -4,35 +4,51 @@ Every emitted rewrite remains subject to the common proof gate. *)
 open Config
 include Norm_common
 
-let rec low_zero_bits ?(depth = 6) expression =
-  let width = E.sizeof expression in
-  if depth <= 0 then 0
-  else
-    let next value = low_zero_bits ~depth:(depth - 1) value in
-    match expression with
-    | E.Cst value ->
-        let value = Bitvector.value_of value in
-        if Z.equal value Z.zero then width else min width (Z.trailing_zeros value)
-    | E.Unary { f = E.Minus; x; _ } -> next x
-    | E.Binary { f = E.Mul; x; y; _ } -> min width (next x + next y)
-    | E.Binary { f = E.Lsl; x; y = E.Cst amount; _ } ->
-        min width (next x + bounded_count width amount)
-    | E.Binary { f = E.And; x; y; _ } -> max (next x) (next y)
-    | E.Binary { f = (E.Plus | E.Or | E.Xor); x; y; _ } -> min (next x) (next y)
-    | E.Binary { f = E.Minus; x; y; _ } ->
-        let shared_delta shared = function
-          | E.Binary { f = E.Xor; x = first; y = second; _ } ->
-              if E.is_equal first shared then Some second
-              else if E.is_equal second shared then Some first else None
-          | _ -> None
-        in
-        let base = min (next x) (next y) in
-        (match shared_delta y x with
-        | Some delta -> max base (next delta)
-        | None -> (match shared_delta x y with
-            | Some delta -> max base (next delta)
-            | None -> base))
-    | _ -> 0
+let low_zero_bits ?(depth = 12) expression =
+  let memo = Nodes.create 128 in
+  let rec visit depth expression =
+    if depth <= 0 then 0 else
+    match Nodes.find_opt memo expression with Some value->value|None->
+    let width=E.sizeof expression in
+    let next value=visit(depth-1)value in
+    let low_slice base = function
+      |E.Unary { f=E.Uext extension;
+          x=E.Unary { f=E.Restrict { lo=0;hi };x;_ };_ }
+        when E.is_equal base x&&extension=width-hi-1->Some(hi+1)
+      |E.Binary { f=E.And;x;y=E.Cst mask;_ } when E.is_equal base x->
+          let value=Bitvector.value_of mask in
+          if Z.sign value>0&&Z.popcount(Z.succ value)=1 then Some(Z.trailing_zeros(Z.succ value))else None
+      |E.Binary { f=E.And;x=E.Cst mask;y;_ } when E.is_equal base y->
+          let value=Bitvector.value_of mask in
+          if Z.sign value>0&&Z.popcount(Z.succ value)=1 then Some(Z.trailing_zeros(Z.succ value))else None
+      |_ ->None
+    in
+    let result=match expression with
+      |E.Cst value->let value=Bitvector.value_of value in
+          if Z.equal value Z.zero then width else min width(Z.trailing_zeros value)
+      |E.Unary { f=E.Minus;x;_ }->next x
+      |E.Binary { f=E.Mul;x;y;_ }->min width(next x+next y)
+      |E.Binary { f=E.Lsl;x;y=E.Cst amount;_ }->min width(next x+bounded_count width amount)
+      |E.Binary { f=E.And;x;y;_ }->max(next x)(next y)
+      |E.Binary { f=(E.Plus|E.Or|E.Xor);x;y;_ }->min(next x)(next y)
+      |E.Binary { f=E.Minus;x;y;_ }->
+          let shared_delta shared=function
+            |E.Binary { f=E.Xor;x=first;y=second;_ }->
+                if E.is_equal first shared then Some second
+                else if E.is_equal second shared then Some first else None
+            |_ ->None in
+          let xor_base=function E.Binary { f=E.Xor;x;y;_ }->[x,y;y,x]|_->[] in
+          let slice_result prime slice =
+            xor_base prime|>List.find_map(fun(u,base)->match low_slice base slice with
+              |Some bits when next u>=bits->Some bits|_->None)in
+          let base=min(next x)(next y)in
+          (match slice_result x y with Some bits->max base bits|None->
+           match slice_result y x with Some bits->max base bits|None->
+           match shared_delta y x with Some delta->max base(next delta)|None->
+           match shared_delta x y with Some delta->max base(next delta)|None->base)
+      |_ ->0
+    in Nodes.add memo expression result;result
+  in visit depth expression
 
 let top_mask width bits =
   constant width
@@ -40,7 +56,7 @@ let top_mask width bits =
        (Z.shift_left (Z.pred (Z.shift_left Z.one (width - bits))) bits)
        (Z.pred (Z.shift_left Z.one width)))
 
-let rec low_zero_mask_proof ?(depth = 6) node bits =
+let rec low_zero_mask_proof ?(depth = 12) node bits =
   let width = E.sizeof node in
   if depth <= 0 || bits < 1 || bits >= width || low_zero_bits node < bits then None
   else
@@ -117,13 +133,45 @@ let rec low_zero_mask_proof ?(depth = 6) node bits =
                   Some (edges @ [ value, masked value ]))
             else None)
     | E.Binary { f = E.Minus; x; y; _ } ->
+        let low_slice base = function
+          | E.Unary { f=E.Uext extension;
+              x=E.Unary { f=E.Restrict { lo=0;hi };x;_ };_ }
+            when E.is_equal base x&&extension=width-hi-1&&hi+1=bits->true
+          | E.Binary { f=E.And;x;y=E.Cst value;_ }
+            when E.is_equal base x&&Z.equal(Bitvector.value_of value)
+              (Z.pred(Z.shift_left Z.one bits))->true
+          | E.Binary { f=E.And;x=E.Cst value;y;_ }
+            when E.is_equal base y&&Z.equal(Bitvector.value_of value)
+              (Z.pred(Z.shift_left Z.one bits))->true
+          |_ ->false
+        in
+        let sliced prime slice = match prime with
+          |E.Binary { f=E.Xor;x=u;y=base;_ } when low_slice base slice->Some(u,base,false)
+          |E.Binary { f=E.Xor;x=base;y=u;_ } when low_slice base slice->Some(u,base,true)
+          |_ ->None
+        in
+        let prove_slice prime slice reversed = match sliced prime slice with
+          |Some(u,base,swapped) when low_zero_bits u>=bits->
+              Option.map(fun edges->
+                let masked_u=masked u in
+                let xor=if swapped then E.binary E.Xor base masked_u
+                  else E.binary E.Xor masked_u base in
+                let rebuilt=if reversed then E.binary E.Minus slice xor
+                  else E.binary E.Minus xor slice in
+                edges@[rebuilt,masked rebuilt])(next u)
+          |_ ->None
+        in
         let delta shared = function
           | E.Binary { f = E.Xor; x = first; y = second; _ } ->
               if E.is_equal first shared then Some second
               else if E.is_equal second shared then Some first else None
           | _ -> None
         in
-        (match delta y x with
+        (match prove_slice x y false with
+        |Some edges->Some edges
+        |None->(match prove_slice y x true with
+        |Some edges->Some edges
+        |None->(match delta y x with
         | Some u when low_zero_bits u >= bits ->
             Option.bind (next u) (fun edges ->
                 let xor = match x with
@@ -146,7 +194,7 @@ let rec low_zero_mask_proof ?(depth = 6) node bits =
             | _ ->
                 Option.bind (next x) (fun ex ->
                     Option.bind (next y) (fun ey ->
-                        finish (ex @ ey) (E.binary E.Minus (masked x) (masked y))))))
+                        finish (ex @ ey) (E.binary E.Minus (masked x) (masked y))))))))
     | E.Binary { f = ((E.Plus | E.Xor | E.Or) as operation); x; y; _ } ->
         Option.bind (next x) (fun ex ->
             Option.bind (next y) (fun ey ->
@@ -219,18 +267,23 @@ let low_zero_algebra_candidate cost expression =
             (low_zero_mask_proof right right_bits))
   in
   let bilinear () =
-    let rec ac_canonical node = match node with
-      | E.Unary { f; x; _ } -> E.unary f (ac_canonical x)
-      | E.Binary { f = ((E.Plus | E.Mul | E.And | E.Or | E.Xor) as operation); _ } ->
-          let rec flatten result = function
-            | E.Binary { f; x; y; _ } when f = operation ->
-                flatten (flatten result x) y
-            | value -> ac_canonical value :: result
-          in
-          (match List.sort E.compare (flatten [] node) with
-          | head :: tail -> List.fold_left (E.binary operation) head tail
-          | [] -> assert false)
-      | value -> value
+    let ac_memo=Nodes.create 128 in
+    let rec ac_canonical node = match Nodes.find_opt ac_memo node with
+      |Some value->value
+      |None->
+        let value=match node with
+          | E.Unary { f; x; _ } -> E.unary f (ac_canonical x)
+          | E.Binary { f = ((E.Plus | E.Mul | E.And | E.Or | E.Xor) as operation); _ } ->
+              let rec flatten result = function
+                | E.Binary { f; x; y; _ } when f = operation ->
+                    flatten (flatten result x) y
+                | value -> ac_canonical value :: result
+              in
+              (match List.sort E.compare (flatten [] node) with
+              | head :: tail -> List.fold_left (E.binary operation) head tail
+              | [] -> assert false)
+          | value -> value
+        in Nodes.add ac_memo node value;value
     in
     let ac_same left right = E.is_equal (ac_canonical left) (ac_canonical right) in
     let xor_parts = function
@@ -278,16 +331,34 @@ let low_zero_algebra_candidate cost expression =
     in
     let normalize_delta raw base =
       let target u = E.binary E.Minus (E.binary E.Xor u base) base in
-      match raw with
-      | E.Binary { f = E.Minus; x = prime; y; _ } when ac_same y base ->
+      let and_parts=function
+        |E.Binary { f=E.And;x;y;_ }->[x,y;y,x]|_->[] in
+      let masked_complement=match raw with
+        |E.Binary { f=E.Minus;x=left;y=right;_ }->
+            let direct=and_parts left|>List.find_map(fun(left_mask,u)->
+              and_parts right|>List.find_map(fun(right_mask,v)->
+                if ac_same u v&&ac_same right_mask base
+                   && ac_same left_mask(E.unary E.Not base)
+                then Some u else None))in
+            (match direct with Some _ as result->result|None when cost raw<=256->
+              let rec conjuncts=function
+                |E.Binary { f=E.And;x;y;_ }->conjuncts x@conjuncts y|value->[value]in
+              (conjuncts left@conjuncts right)
+              |>List.sort_uniq E.compare
+              |>List.find_opt(fun u->cost u<cost raw&&Rewrite.samples_agree raw(target u))
+            |None->None)
+        |_ ->None in
+      match masked_complement,raw with
+      |Some u,_->Some(target u,u,[raw,target u])
+      |None,E.Binary { f = E.Minus; x = prime; y; _ } when ac_same y base ->
           (match xor_parts prime |> List.find_opt (fun (_,_,a) -> ac_same a base) with
           | Some (_, u, _) -> Some (raw, u, []) | None -> None)
-      | E.Binary { f = E.Plus; x; y; _ } ->
+      |None,E.Binary { f = E.Plus; x; y; _ } ->
           let check u scaled =
             if scaled_and (Z.sub (Z.shift_left Z.one width) (Z.of_int 2)) u base scaled
             then Some (target u, u, [ raw, target u ]) else None
           in (match check x y with Some _ as result -> result | None -> check y x)
-      | E.Binary { f = E.Minus; x = u; y = scaled; _ }
+      |None,E.Binary { f = E.Minus; x = u; y = scaled; _ }
         when scaled_and (Z.of_int 2) u base scaled ->
           Some (target u, u, [ raw, target u ])
       | _ -> None

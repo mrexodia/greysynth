@@ -509,6 +509,26 @@ let run_preprocessing gt input =
              !best candidate -> best := candidate
     | _ -> ()
   in
+  let early_low_zero expression =
+    let rec visit depth node =
+      let reduced =
+        if size_of_expr node < 32 then None else
+        match Normalization.low_zero_algebra_candidate size_of_expr node with
+        | Some (candidate, equalities, ring_equalities)
+          when Rewrite.accepts_compositional ~timeout:0.25
+                 ~pass:"early-low-zero-algebra" ~equalities ~ring_equalities
+                 node candidate -> Some candidate
+        | _ -> None
+      in
+      match reduced with Some candidate->candidate|None when depth<2->
+        (match node with
+        | Sexpr.Expr.Binary { f=(Sexpr.Expr.Xor|Sexpr.Expr.Plus|Sexpr.Expr.Minus as f);x;y;_ }->
+            Sexpr.Expr.binary f(visit(depth+1)x)(visit(depth+1)y)
+        | _->node)
+      |None->node
+    in visit 0 expression
+  in
+  if not !g_has_timedout then best:=early_low_zero !best;
   if !c_oes && size_of_expr !best > 100_000
      && List.length (Sample_evaluator.variables_of_expr !best) <= 2
      && dag_size_bounded ~limit:2048 !best <= 2048
@@ -1000,11 +1020,38 @@ let run_passes gt obf =
             | Sexpr.Expr.Ite { c; t; e; _ } -> Sexpr.Expr.ite (visit c) (visit t) (visit e)
             | value -> value
           in
-          let result = match Normalization.arithmetic_mux_candidate size_of_expr rebuilt with
+          let result = match Normalization.ideal_complement_factor_candidate size_of_expr rebuilt with
+            | Some (candidate, linear_mba_equalities, semilinear_mba_equalities,
+                    ring_equalities)
+              when Rewrite.accepts_compositional ~pass:"final-ideal-complement-factor"
+                     ~equalities:[] ~linear_mba_equalities ~semilinear_mba_equalities
+                     ~ring_equalities rebuilt candidate -> candidate
+            | _ -> rebuilt
+          in
+          let result = match Normalization.common_factor_ring_cancel_candidate size_of_expr result with
+            | Some candidate
+              when Rewrite.accepts_compositional ~pass:"final-common-factor-ring-cancel"
+                     ~equalities:[] ~ring_equalities:[result,candidate]
+                     result candidate -> candidate
+            | _ -> result
+          in
+          let result = match Normalization.high_mask_ideal_cancel_candidate size_of_expr result with
+            | Some (candidate, equalities, ring_equalities)
+              when Rewrite.accepts_compositional ~pass:"final-high-mask-ideal"
+                     ~equalities ~ring_equalities result candidate -> candidate
+            | _ -> result
+          in
+          let result = match Normalization.masked_complement_delta_candidate size_of_expr result with
+            | Some (candidate, linear_mba_equalities)
+              when Rewrite.accepts_compositional ~pass:"final-masked-complement-delta"
+                     ~equalities:[] ~linear_mba_equalities result candidate -> candidate
+            | _ -> result
+          in
+          let result = match Normalization.arithmetic_mux_candidate size_of_expr result with
             | Some (candidate, linear_mba_equalities)
               when Rewrite.accepts_compositional ~pass:"final-arithmetic-mux"
-                     ~equalities:[] ~linear_mba_equalities rebuilt candidate -> candidate
-            | _ -> rebuilt
+                     ~equalities:[] ~linear_mba_equalities result candidate -> candidate
+            | _ -> result
           in
           let result = match Normalization.disjoint_mask_selector_candidate size_of_expr result with
             | Some (candidate, linear_mba_equalities, ring_equalities)
