@@ -4569,3 +4569,46 @@ and total exact hits rise from 532/660 to 542/660. OSES dyadic quotient products
 jumps from 15/39 to 26/39 exact and improves from `3.040x` to `1.775x`.
 Crossed-radix exact count remains 7/18 while quality improves from `9.863x` to
 `8.858x`. No individual validation case was inspected.
+
+## Milestone-104 cross-width and held-out verification
+
+The exact Round-104 binary (`6b687f3`) was audited sequentially at eight workers
+with proof-first replay and ground-truth cost-only measurement. Together with
+the fresh Round-104 smoke and core64 runs, all 2,126/2,126 rows independently
+replay with zero refutations, unknowns, errors, or audit timeouts. Validation
+splits and the v1 panel remained aggregate-only; no individual validation or
+held-out case, expression, identifier, output, or certificate was inspected.
+
+| Suite | Established | Strict | Exact <= reference | Quality | Wall time |
+|---|---:|---:|---:|---:|---:|
+| regression smoke | 62/62 | 62 | 57/58 eligible | 0.7874x | 21.9s |
+| v2 core64 | 660/660 | 660 | 542/660 | — | 346.9s |
+| v2 core32 | 660/660 | 660 | 533/660 | — | 295.1s |
+| v2 typed64 | 208/208 | 202 | 182/208 | — | 122.3s |
+| v2 typed32 | 208/208 | 202 | 183/208 | — | 115.8s |
+| v2 typed16 | 208/208 | 202 | 183/208 | — | 121.2s |
+| v1 held-out balanced64 | 120/120 | 112 | 67/112 transformed | 1.5469x | 54.0s |
+
+Cross-width core detail and direct Milestone-102 comparison:
+
+| Core32 panel/split | Milestone 102 | Milestone 104 | M104 quality |
+|---|---:|---:|---:|
+| capabilities | 351/448 | 376/448 | 1.2260x |
+| OSES-inspired | 147/190 | 135/190 | 1.6333x |
+| regression | 22/22 | 22/22 | 1.0000x |
+| aggregate val | 102/125 | 101/125 | 1.2477x |
+| all core32 | 520/660 | 533/660 | — |
+
+Typed portability remains stable across unseen widths:
+
+| Width | M102 boundaries | M104 boundaries | Regression | Aggregate val |
+|---|---:|---:|---:|---:|
+| 64 | 175/200 at 1.0859x | 174/200 at 1.0882x | 8/8 | 41/47 at 1.1022x |
+| 32 | 176/200 at 1.0647x | 175/200 at 1.0668x | 8/8 | 26/31 at 1.1258x |
+| 16 | 176/200 at 1.0695x | 175/200 at 1.0712x | 8/8 | 42/48 at 1.0355x |
+
+The strictly held-out v1 aggregate has 8/8 unchanged controls and 112/112
+strictly reduced transformed rows. It records 67/112 transformed exact at
+`1.5469x`, compared with 68/112 at `1.5251x` in Milestone 102. These small
+parallel-run variations do not affect proof status: every row is independently
+established.
