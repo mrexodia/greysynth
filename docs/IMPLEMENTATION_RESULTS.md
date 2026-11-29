@@ -3823,3 +3823,42 @@ projection improves from 9/18 to 14/18, while comparison flag consumers remains
 21/24. Aggregate-only validation retains 29/47 exact and improves quality from
 `1.3756x` to `1.3439x`. The requested 145/200 exact target was not reached; no
 individual validation case was inspected.
+
+## Round-91 cofactor and AC-nilpotent algebra
+
+Round 91 adds bounded sparse polynomial cofactor division over
+`Z/2^w Z`, including NOT bridges, degree-three expansion, odd-pivot division,
+and linear-factor polishing. Low-zero mask proofs now descend nested
+multiplications, canonicalize associative-commutative arithmetic/bitwise trees,
+recognize raw XOR-delta forms, handle low-mask cofactors, left-associated
+subtraction, and reduced bilinear residuals. A compositional complement-product
+cleanup finishes the cofactor result. `test/round91_test.ml` and the complete
+warning-clean `DUNE_CONFIG__JOBS=1 make test` gate pass; the proof kernel is
+unchanged.
+
+Mandatory dev checks establish with no unknowns: crossed-radix cases reach 11
+and 12, and the correlated divided-difference case reaches 26. The two dyadic
+cases remain at 39 rather than the requested 31.
+
+Artifacts are `/tmp/r91-smoke/out.jsonl`, `/tmp/r91-v2-core64/out.jsonl`, and
+`/tmp/r91-v2-core64-score.txt`. Independent replay establishes all 722 rows
+with zero refutations, unknowns, errors, or timeouts. Smoke records 62/62
+strict, 57/58 exact, at `0.8055x`.
+
+| Core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 273/448 (60.9%) | 440 | 1.5514x |
+| mba-oses-inspired-v2 | 190/190 | 90/190 (47.4%) | 190 | 2.0255x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 296/514 (57.6%) | 506 | 1.6780x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 67/124 (54.0%) | 124 | 1.6865x |
+
+Crossed-radix phase products improves from 0/18 to 5/18 exact and quality drops
+to `11.039x`; correlated divided difference records its first exact hit at 1/8.
+Order-three dual readouts reaches 9/18, and quadratic transvection readouts
+25/39. Aggregate-only validation is 67/124 at `1.6865x`; no individual
+validation case was inspected.

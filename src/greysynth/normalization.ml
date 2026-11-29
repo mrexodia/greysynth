@@ -64,6 +64,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
   let soft_stopped = ref false and smt_spent = ref 0.0
   and opaque_probe_calls = ref 0 and lowk_calls = ref 0
   and partial_linear_calls = ref 0 and boolean_pair_calls = ref 0
+  and cofactor_calls = ref 0
   and bitwise_ac_calls = ref 0 and mask_bucket_calls = ref 0 in
   let probe_shell_memo = Nodes.create 128 in
   let rec contains_probe_shell node =
@@ -479,6 +480,12 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  try_smt (fun () -> Rewrite.accepts ~allow_equal_cost:true ~timeout:0.50
                    ~pass:"dag-peephole-pre-ring" !result candidate))
                (peepholes constants.eval !result));
+        (match complement_product_candidate cost !result with
+        | Some (candidate, linear_mba_equalities, ring_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-complement-product"
+                 ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                 !result candidate -> result := candidate
+        | _ -> ());
         (match bitwise_selector_candidate cost !result with
         | Some candidate
           when Rewrite.accepts_compositional ~pass:"dag-bitwise-selector"
@@ -486,7 +493,7 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  !result candidate -> result := candidate
         | _ -> ());
         (match !result with
-        | E.Binary { f = (E.Mul | E.Minus); _ } when cost !result <= 2048 ->
+        | E.Binary { f = (E.Mul | E.Minus); _ } when cost !result <= 16_384 ->
             (match low_zero_algebra_candidate cost !result with
             | Some (candidate, equalities, ring_equalities)
               when Rewrite.accepts_compositional ~timeout:2.0 ~allow_equal_cost:true
@@ -495,6 +502,14 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                 result := candidate
             | _ -> ())
         | _ -> ());
+        if !cofactor_calls < 24 then
+          (match cofactor_polynomial_factor_candidate cost !result with
+          | Some (candidate, linear_mba_equalities, ring_equalities) ->
+              incr cofactor_calls;
+              if Rewrite.accepts_compositional ~pass:"dag-cofactor-factor"
+                   ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                   !result candidate then result := candidate
+          | None -> ());
         (match !result with
         | E.Binary { f = (E.Plus | E.Minus); _ } when cost !result <= 512 ->
             (match ring_factor_unit_candidate cost !result with

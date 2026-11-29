@@ -90,6 +90,14 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
   if Option.is_none bitsliced_fast then (
   List.iter (fun candidate -> candidates := direct "peephole" candidate :: !candidates)
     (peepholes constants.eval expression);
+  Option.iter (fun (candidate, linear_mba_equalities, ring_equalities) ->
+      candidates :=
+        { expr = candidate; pass = "complement-product"; equalities = [];
+          ring_equalities; poly_equalities = [];
+          linear_mba_equalities;
+          semilinear_mba_equalities = []; allow_equal_cost = false }
+        :: !candidates)
+    (complement_product_candidate cost expression);
   Option.iter (fun candidate ->
       candidates :=
         { expr = candidate; pass = "bitwise-selector"; equalities = [];
@@ -200,6 +208,14 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
             poly_equalities = []; linear_mba_equalities = [];
             semilinear_mba_equalities = []; allow_equal_cost = false } :: !candidates)
       (reduce_univariate_null_polynomial cost expression);
+    Option.iter
+      (fun (candidate, linear_mba_equalities, ring_equalities) ->
+        candidates :=
+          { expr = candidate; pass = "cofactor-polynomial"; equalities = [];
+            ring_equalities; poly_equalities = []; linear_mba_equalities;
+            semilinear_mba_equalities = []; allow_equal_cost = false }
+          :: !candidates)
+      (cofactor_polynomial_factor_candidate cost expression);
     Option.iter
       (fun candidate -> candidates := ring "ring-factor-unit" candidate :: !candidates)
       (ring_factor_unit_candidate cost expression);

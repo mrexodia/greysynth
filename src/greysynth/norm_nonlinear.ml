@@ -902,6 +902,257 @@ let ring_factor_unit_candidate cost expression =
     |> List.sort (fun left right -> Int.compare (cost left) (cost right))
     |> List.find_opt (fun _ -> true)
 
+let cofactor_polynomial_factor_candidate cost expression =
+  if cost expression < 12 || cost expression > 1024
+     || Greysynth_utils.Utils.dag_size_bounded ~limit:2048 expression > 2048
+  then None
+  else
+    let width = E.sizeof expression and modulus = Z.shift_left Z.one (E.sizeof expression) in
+    let norm value = let value = Z.erem value modulus in
+      if Z.sign value < 0 then Z.add value modulus else value in
+    let memo = Nodes.create 128 and not_bridges = ref [] in
+    let rec bridge node = match Nodes.find_opt memo node with
+      | Some value -> value
+      | None ->
+          let value = match node with
+            | E.Unary { f = E.Not; x; _ } as original ->
+                let replacement = E.binary E.Minus
+                    (constant width (Z.neg Z.one)) x in
+                not_bridges := (original, replacement) :: !not_bridges;
+                E.binary E.Minus (constant width (Z.neg Z.one)) (bridge x)
+            | E.Unary { f = E.Minus; x; _ } -> E.unary E.Minus (bridge x)
+            | E.Binary { f = ((E.Plus | E.Minus | E.Mul) as op); x; y; _ } ->
+                E.binary op (bridge x) (bridge y)
+            | value -> value
+          in Nodes.add memo node value; value
+    in
+    let bridged = bridge expression in
+    let operations = ref 0 and atoms = Nodes.create 16 in
+    let add_term monomial coefficient polynomial =
+      incr operations; if !operations > 32_000 || List.length monomial > 3 then
+        raise Ring_candidate_too_complex;
+      List.iter (fun atom -> Nodes.replace atoms atom ()) monomial;
+      if Nodes.length atoms > 12 then raise Ring_candidate_too_complex;
+      let old = Option.value (RingPolynomial.find_opt monomial polynomial) ~default:Z.zero in
+      let value = norm (Z.add old coefficient) in
+      let result = if Z.equal value Z.zero then RingPolynomial.remove monomial polynomial
+        else RingPolynomial.add monomial value polynomial in
+      if RingPolynomial.cardinal result > 256 then raise Ring_candidate_too_complex;
+      result
+    in
+    let add left right = RingPolynomial.fold add_term left right in
+    let neg value = RingPolynomial.fold
+        (fun monomial coefficient result -> add_term monomial (Z.neg coefficient) result)
+        value RingPolynomial.empty in
+    let mul left right = RingPolynomial.fold (fun lm lc result ->
+        RingPolynomial.fold (fun rm rc result ->
+            add_term (List.sort E.compare (lm @ rm)) (Z.mul lc rc) result)
+          right result) left RingPolynomial.empty in
+    let parse_memo = Nodes.create 128 in
+    let rec parse node = match Nodes.find_opt parse_memo node with
+      | Some value -> value
+      | None ->
+          let value = match node with
+            | E.Cst value -> add_term [] (Bitvector.value_of value) RingPolynomial.empty
+            | E.Unary { f = E.Minus; x; _ } -> neg (parse x)
+            | E.Binary { f = E.Plus; x; y; _ } -> add (parse x) (parse y)
+            | E.Binary { f = E.Minus; x; y; _ } -> add (parse x) (neg (parse y))
+            | E.Binary { f = E.Mul; x; y; _ } -> mul (parse x) (parse y)
+            | atom -> add_term [ atom ] Z.one RingPolynomial.empty
+          in Nodes.add parse_memo node value; value
+    in
+    let remove_once atom monomial =
+      let rec loop before = function
+        | head :: tail when E.is_equal head atom -> Some (List.rev_append before tail)
+        | head :: tail -> loop (head :: before) tail | [] -> None
+      in loop [] monomial
+    in
+    let divide_monomial divisor monomial =
+      List.fold_left (fun result atom -> Option.bind result (remove_once atom))
+        (Some monomial) divisor
+    in
+    let polynomial_expression polynomial =
+      let terms = ref [] in
+      RingPolynomial.iter (fun monomial coefficient ->
+          let body = match monomial with
+            | [] -> constant width coefficient
+            | head :: tail ->
+                let product = List.fold_left (E.binary E.Mul) head tail in
+                if Z.equal coefficient Z.one then product
+                else E.binary E.Mul (constant width coefficient) product
+          in terms := body :: !terms) polynomial;
+      match !terms with [] -> zeros width
+      | head :: tail -> List.fold_left (E.binary E.Plus) head tail
+    in
+    let simplify_linear raw edges =
+      match linear_candidates ~max_atoms:6 cost raw
+            |> List.filter (fun candidate -> cost candidate < cost raw)
+            |> List.sort (fun a b -> Int.compare (cost a) (cost b)) with
+      | candidate :: _ -> edges := (raw, candidate) :: !edges; candidate
+      | [] -> raw
+    in
+    try
+      let polynomial = parse bridged in
+      let atom_list = Nodes.to_seq_keys atoms |> List.of_seq |> List.sort E.compare in
+      let answers = ref [] in
+      List.iter (fun pivot_atom ->
+        let valid = ref true and g = ref RingPolynomial.empty and h = ref RingPolynomial.empty in
+        RingPolynomial.iter (fun monomial coefficient ->
+          let count = List.fold_left (fun n atom -> if E.is_equal atom pivot_atom then n+1 else n) 0 monomial in
+          if count > 1 then valid := false
+          else if count = 1 then
+            match remove_once pivot_atom monomial with
+            | Some rest -> g := add_term rest coefficient !g | None -> ()
+          else h := add_term monomial coefficient !h) polynomial;
+        if !valid && RingPolynomial.cardinal !g >= 2 then (
+          let pivots = RingPolynomial.bindings !g
+            |> List.filter (fun (_, coefficient) -> Z.testbit coefficient 0)
+            |> List.sort (fun (a,_) (b,_) -> Int.compare (List.length b) (List.length a)) in
+          match pivots with
+          | (pivot_monomial, pivot_coefficient) :: _ ->
+              let inverse = Z.invert pivot_coefficient modulus in
+              if not (Z.equal inverse Z.zero) then (
+                let remainder = ref !h and quotient = ref RingPolynomial.empty and steps = ref 0 in
+                let continue = ref true in
+                while !continue && !steps < 32 do
+                  incr steps; continue := false;
+                  let divisible = RingPolynomial.bindings !remainder
+                    |> List.find_opt (fun (monomial, _) -> Option.is_some (divide_monomial pivot_monomial monomial)) in
+                  Option.iter (fun (monomial, coefficient) ->
+                    match divide_monomial pivot_monomial monomial with
+                    | Some qmonomial ->
+                        continue := true;
+                        let qcoefficient = norm (Z.mul coefficient inverse) in
+                        quotient := add_term qmonomial qcoefficient !quotient;
+                        let multiple = RingPolynomial.fold (fun gm gc result ->
+                            add_term (List.sort E.compare (qmonomial @ gm))
+                              (Z.neg (Z.mul qcoefficient gc)) result) !g RingPolynomial.empty in
+                        remainder := add !remainder multiple
+                    | None -> ()) divisible
+                done;
+                let g_raw = polynomial_expression !g
+                and q_raw = E.binary E.Plus pivot_atom (polynomial_expression !quotient)
+                and r_raw = polynomial_expression !remainder in
+                let linear_edges = ref (List.rev !not_bridges) in
+                let g_simp = simplify_linear g_raw linear_edges
+                and q_simp = simplify_linear q_raw linear_edges
+                and r_simp = simplify_linear r_raw linear_edges in
+                let raw_factored = E.binary E.Plus (E.binary E.Mul g_raw q_raw) r_raw in
+                let candidate = if E.is_equal r_simp (zeros width) then E.binary E.Mul g_simp q_simp
+                  else E.binary E.Plus (E.binary E.Mul g_simp q_simp) r_simp in
+                let rec polish node =
+                  let rebuilt = match node with
+                    | E.Unary { f; x; _ } -> E.unary f (polish x)
+                    | E.Binary { f; x; y; _ } -> E.binary f (polish x) (polish y)
+                    | value -> value
+                  in
+                  match rebuilt with
+                  | E.Binary { f = E.Mul; x = E.Unary { f = E.Not; x = a; _ };
+                               y = E.Binary { f = E.Plus; x; y; _ }; _ }
+                  | E.Binary { f = E.Mul; x = E.Binary { f = E.Plus; x; y; _ };
+                               y = E.Unary { f = E.Not; x = a; _ }; _ } ->
+                      let rec terms = function
+                        | E.Binary { f = E.Plus; x; y; _ } -> terms x @ terms y
+                        | value -> [ value ] in
+                      let values = terms (E.binary E.Plus x y) in
+                      let ones, rest = List.partition (is_number Z.one) values in
+                      let complement = function
+                        | E.Unary { f = E.Not; x; _ } -> Some x
+                        | E.Binary { f = E.And; x; y; _ } ->
+                            (match x, y with
+                            | E.Unary { f = E.Not; x = p; _ }, q
+                            | q, E.Unary { f = E.Not; x = p; _ } ->
+                                Some (E.binary E.Or p (E.unary E.Not q))
+                            | _ -> None)
+                        | _ -> None in
+                      (match ones, rest with
+                      | [ _ ], [ first; second ] ->
+                          (match complement first, complement second with
+                          | Some c, None -> E.binary E.Mul
+                              (E.binary E.Plus a (constant width Z.one))
+                              (E.binary E.Minus c second)
+                          | None, Some c -> E.binary E.Mul
+                              (E.binary E.Plus a (constant width Z.one))
+                              (E.binary E.Minus c first)
+                          | _ -> rebuilt)
+                      | _ -> rebuilt)
+                  | _ -> rebuilt
+                in
+                let polished = polish candidate in
+                if not (E.is_equal polished candidate) then
+                  linear_edges := (candidate, polished) :: !linear_edges;
+                if cost polished < cost expression then
+                  answers := (polished, !linear_edges, [ bridged, raw_factored ]) :: !answers)
+          | [] -> ())) atom_list;
+      let result = !answers
+        |> List.filter (fun (candidate, _, ring_edges) ->
+               Rewrite.samples_agree expression candidate
+               && List.for_all (fun (left, right) ->
+                    match ring_polynomial_candidate cost (E.binary E.Minus left right) with
+                    | Some value -> E.is_equal value (zeros width)
+                    | None -> false) ring_edges)
+        |> List.sort (fun (a,_,_) (b,_,_) -> Int.compare (cost a) (cost b))
+        |> List.find_opt (fun _ -> true)
+      in
+      (match result with
+      | Some _ -> result
+      | None ->
+          let fallback = Option.to_list (common_factor_pullout_candidate cost bridged)
+            @ Option.to_list (ring_factor_unit_candidate cost bridged) in
+          fallback
+          |> List.filter (fun candidate -> cost candidate < cost expression
+                                          && Rewrite.samples_agree expression candidate)
+          |> List.sort (fun a b -> Int.compare (cost a) (cost b))
+          |> function
+             | candidate :: _ -> Some (candidate, List.rev !not_bridges,
+                                       [ bridged, candidate ])
+             | [] -> None)
+    with Ring_candidate_too_complex -> None
+
+let complement_product_candidate cost expression =
+  let rec sum_terms = function
+    | E.Binary { f = E.Plus; x; y; _ } -> sum_terms x @ sum_terms y
+    | value -> [ value ]
+  in
+  let complement = function
+    | E.Unary { f = E.Not; x; _ } -> Some x
+    | E.Binary { f = E.And; x; y; _ } ->
+        (match x, y with
+        | E.Unary { f = E.Not; x = p; _ }, q
+        | q, E.Unary { f = E.Not; x = p; _ } ->
+            Some (E.binary E.Or p (E.unary E.Not q))
+        | _ -> None)
+    | _ -> None
+  in
+  let combine negated other = match negated with
+    | E.Unary { f = E.Not; x = a; _ } ->
+        let ones, rest = List.partition (is_number Z.one) (sum_terms other) in
+        (match ones, rest with
+        | [ _ ], [ first; second ] ->
+            let build c b =
+              let positive_left = E.binary E.Plus a (constant (E.sizeof expression) Z.one)
+              and positive_right = E.binary E.Minus c b in
+              let negative_left = E.unary E.Minus positive_left
+              and negative_right = E.unary E.Minus positive_right in
+              let candidate = E.binary E.Mul positive_left positive_right in
+              if cost candidate < cost expression then
+                Some (candidate,
+                      [ negated, negative_left; other, negative_right ],
+                      [ E.binary E.Mul negative_left negative_right, candidate ])
+              else None
+            in
+            (match complement first, complement second with
+            | Some c, None -> build c second
+            | None, Some c -> build c first
+            | _ -> None)
+        | _ -> None)
+    | _ -> None
+  in
+  match expression with
+  | E.Binary { f = E.Mul; x; y; _ } ->
+      (match combine x y with Some _ as result -> result | None -> combine y x)
+  | _ -> None
+
 let bitwise_selector_candidate cost expression =
   let same = E.is_equal in
   let xor_other value = function

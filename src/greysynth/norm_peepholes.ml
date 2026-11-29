@@ -83,6 +83,18 @@ let rec low_zero_mask_proof ?(depth = 6) node bits =
     | E.Unary { f = E.Minus; x; _ } ->
         Option.bind (next x) (fun edges ->
             finish edges (E.unary E.Minus (masked x)))
+    | E.Binary { f = E.Mul; x; y; _ } ->
+        if low_zero_bits x >= bits then
+          Option.bind (next x) (fun edges ->
+              let value = E.binary E.Mul (masked x) y in
+              let commuted = E.binary E.Mul y (masked x) in
+              Some (edges @ [ value, masked commuted; masked commuted, masked node ]))
+        else if low_zero_bits y >= bits then
+          Option.bind (next y) (fun edges ->
+              let value = E.binary E.Mul x (masked y) in
+              let commuted = E.binary E.Mul (masked y) x in
+              Some (edges @ [ value, masked commuted; masked commuted, masked node ]))
+        else None
     | E.Binary { f = E.Minus; x; y; _ } ->
         let delta shared = function
           | E.Binary { f = E.Xor; x = first; y = second; _ } ->
@@ -126,32 +138,48 @@ let rec low_zero_mask_proof ?(depth = 6) node bits =
 
 let low_zero_algebra_candidate cost expression =
   let width = E.sizeof expression and zero = zeros (E.sizeof expression) in
-  let truncated_product left right swapped = match left with
+  let truncated_product left right swapped =
+    let prove base split extension =
+      if extension < 1 || low_zero_bits right < extension then None
+      else Option.map
+        (fun edges ->
+          let masked = E.binary E.And (top_mask width extension) right in
+          let high = E.unary (E.Uext split)
+              (E.restrict ~lo:split ~hi:(width - 1) base) in
+          let high_term = E.binary E.Mul
+              (constant width (Z.shift_left Z.one split)) high in
+          let base_expanded = E.binary E.Plus left high_term in
+          let quotient = E.unary (E.Uext extension)
+              (E.restrict ~lo:extension ~hi:(width - 1) right) in
+          let right_factored = E.binary E.Mul
+              (constant width (Z.shift_left Z.one extension)) quotient in
+          let bridge_left = if swapped then E.binary E.Mul right_factored left
+            else E.binary E.Mul left right_factored in
+          let bridge_right = if swapped then E.binary E.Mul right_factored base_expanded
+            else E.binary E.Mul base_expanded right_factored in
+          (if swapped then E.binary E.Mul right base else E.binary E.Mul base right),
+          edges @ [ base, base_expanded; masked, right_factored ],
+          [ bridge_left, bridge_right ])
+        (low_zero_mask_proof right extension)
+    in
+    match left with
     | E.Unary { f = E.Uext extension;
                 x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ }
-      when E.sizeof base = width && extension = width - hi - 1 && extension >= 1
-           && low_zero_bits right >= extension ->
-        Option.map
-          (fun edges ->
-            let masked = E.binary E.And (top_mask width extension) right in
-            let split = hi + 1 in
-            let high = E.unary (E.Uext split)
-                (E.restrict ~lo:split ~hi:(width - 1) base) in
-            let high_term = E.binary E.Mul (constant width (Z.shift_left Z.one split)) high in
-            let base_expanded = E.binary E.Plus left high_term in
-            let quotient = E.unary (E.Uext extension)
-                (E.restrict ~lo:extension ~hi:(width - 1) right) in
-            let right_factored = E.binary E.Mul
-                (constant width (Z.shift_left Z.one extension)) quotient in
-            let bridge_left = if swapped then E.binary E.Mul right_factored left
-              else E.binary E.Mul left right_factored in
-            let bridge_right = if swapped then E.binary E.Mul right_factored base_expanded
-              else E.binary E.Mul base_expanded right_factored in
-            (if swapped then E.binary E.Mul right base
-             else E.binary E.Mul base right),
-            edges @ [ base, base_expanded; masked, right_factored ],
-            [ bridge_left, bridge_right ])
-          (low_zero_mask_proof right extension)
+      when E.sizeof base = width && extension = width - hi - 1 ->
+        prove base (hi + 1) extension
+    | E.Binary { f = E.And; x; y; _ } ->
+        let parts = match x, y with
+          | base, E.Cst mask | E.Cst mask, base -> Some (base, mask)
+          | _ -> None
+        in
+        (match parts with
+        | Some (base, mask) when E.sizeof base = width ->
+            let value = Bitvector.value_of mask in
+            if Z.sign value > 0 && Z.popcount (Z.succ value) = 1 then
+              let split = Z.trailing_zeros (Z.succ value) in
+              prove base split (width - split)
+            else None
+        | _ -> None)
     | _ -> None
   in
   let nilpotent left right =
@@ -170,27 +198,78 @@ let low_zero_algebra_candidate cost expression =
             (low_zero_mask_proof right right_bits))
   in
   let bilinear () =
+    let rec ac_canonical node = match node with
+      | E.Unary { f; x; _ } -> E.unary f (ac_canonical x)
+      | E.Binary { f = ((E.Plus | E.Mul | E.And | E.Or | E.Xor) as operation); _ } ->
+          let rec flatten result = function
+            | E.Binary { f; x; y; _ } when f = operation ->
+                flatten (flatten result x) y
+            | value -> ac_canonical value :: result
+          in
+          (match List.sort E.compare (flatten [] node) with
+          | head :: tail -> List.fold_left (E.binary operation) head tail
+          | [] -> assert false)
+      | value -> value
+    in
+    let ac_same left right = E.is_equal (ac_canonical left) (ac_canonical right) in
     let xor_parts = function
       | E.Binary { f = E.Xor; x; y; _ } as prime ->
           [ prime, x, y; prime, y, x ]
       | _ -> []
     and base_matches expected = function
-      | value when E.is_equal value expected -> true
+      | value when ac_same value expected -> true
       | E.Unary { f = E.Uext extension;
                   x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ } ->
-          E.is_equal base expected && extension = width - hi - 1
+          ac_same base expected && extension = width - hi - 1
+      | E.Binary { f = E.And; x = base; y = E.Cst mask; _ }
+      | E.Binary { f = E.And; x = E.Cst mask; y = base; _ } ->
+          let value = Bitvector.value_of mask in
+          ac_same base expected && Z.sign value > 0
+          && Z.popcount (Z.succ value) = 1
       | _ -> false
+    in
+    let scaled_and coefficient u base = function
+      | E.Binary { f = E.Mul; x; y; _ } ->
+          let check c body =
+            is_number coefficient c
+            && ac_same body (E.binary E.And u base)
+          in check x y || check y x
+      | _ -> false
+    in
+    let delta_equivalent prime base = function
+      | E.Binary { f = E.Minus; x; y; _ } when ac_same x prime && ac_same y base -> true
+      | raw ->
+          xor_parts prime |> List.exists (fun (_, u, a) ->
+              ac_same a base
+              && match raw with
+                | E.Binary { f = E.Plus; x; y; _ } ->
+                    (ac_same x u && scaled_and (Z.sub (Z.shift_left Z.one width) (Z.of_int 2)) u base y)
+                    || (ac_same y u && scaled_and (Z.sub (Z.shift_left Z.one width) (Z.of_int 2)) u base x)
+                | E.Binary { f = E.Minus; x; y; _ } ->
+                    ac_same x u && scaled_and (Z.of_int 2) u base y
+                | _ -> false)
     in
     let correction factor_base prime delta_base = function
       | E.Binary { f = E.Mul; x; y; _ } ->
-          let check factor delta =
-            base_matches factor_base factor
-            && match delta with
-              | E.Binary { f = E.Minus; x; y; _ } ->
-                  E.is_equal x prime && E.is_equal y delta_base
-              | _ -> false
-          in check x y || check y x
+          (base_matches factor_base x && delta_equivalent prime delta_base y)
+          || (base_matches factor_base y && delta_equivalent prime delta_base x)
       | _ -> false
+    in
+    let normalize_delta raw base =
+      let target u = E.binary E.Minus (E.binary E.Xor u base) base in
+      match raw with
+      | E.Binary { f = E.Minus; x = prime; y; _ } when ac_same y base ->
+          (match xor_parts prime |> List.find_opt (fun (_,_,a) -> ac_same a base) with
+          | Some (_, u, _) -> Some (raw, u, []) | None -> None)
+      | E.Binary { f = E.Plus; x; y; _ } ->
+          let check u scaled =
+            if scaled_and (Z.sub (Z.shift_left Z.one width) (Z.of_int 2)) u base scaled
+            then Some (target u, u, [ raw, target u ]) else None
+          in (match check x y with Some _ as result -> result | None -> check y x)
+      | E.Binary { f = E.Minus; x = u; y = scaled; _ }
+        when scaled_and (Z.of_int 2) u base scaled ->
+          Some (target u, u, [ raw, target u ])
+      | _ -> None
     in
     let correction_proof base delta term =
       let direct = E.binary E.Mul base delta in
@@ -198,11 +277,36 @@ let low_zero_algebra_candidate cost expression =
       then Some (term, [], [])
       else match term with
         | E.Binary { f = E.Mul; x; y; _ } ->
-            (match truncated_product x y false with
-            | Some (candidate, edges, rings) -> Some (candidate, edges, rings)
-            | None -> (match truncated_product y x true with
-                | Some (candidate, edges, rings) -> Some (candidate, edges, rings)
-                | None -> None))
+            let raw_delta, factor, swapped =
+              if base_matches base x then y, x, false
+              else if base_matches base y then x, y, true else y, x, false
+            in
+            let normalized_delta, delta_edges, ac_rings =
+              if E.is_equal raw_delta delta then delta, [], []
+              else match delta with
+                | E.Binary { f = E.Minus; x = prime; y = delta_base; _ } ->
+                    (match xor_parts prime |> List.find_opt (fun (_,_,a) -> ac_same a delta_base),
+                           normalize_delta raw_delta delta_base with
+                    | Some (_, outer_u, _), Some (normalized, raw_u, edges)
+                      when ac_same outer_u raw_u ->
+                        normalized, edges,
+                        (if E.is_equal outer_u raw_u then [] else [ raw_u, outer_u ])
+                    | _ -> raw_delta, [ raw_delta, delta ], [])
+                | _ -> raw_delta, [ raw_delta, delta ], []
+            in
+            if ac_same base factor && delta_equivalent
+                 (match delta with E.Binary { f = E.Minus; x; _ } -> x | _ -> delta)
+                 (match delta with E.Binary { f = E.Minus; y; _ } -> y | _ -> base)
+                 raw_delta
+            then Some ((if swapped then E.binary E.Mul normalized_delta base
+                        else E.binary E.Mul base normalized_delta), delta_edges, ac_rings)
+            else (match truncated_product x y false with
+              | Some (candidate, edges, rings) ->
+                  Some (candidate, delta_edges @ edges, ac_rings @ rings)
+              | None -> (match truncated_product y x true with
+                  | Some (candidate, edges, rings) ->
+                      Some (candidate, delta_edges @ edges, ac_rings @ rings)
+                  | None -> None))
         | _ -> None
     in
     let prove top_product ap u a bp v b term_a term_b swapped =
@@ -228,7 +332,71 @@ let low_zero_algebra_candidate cost expression =
                   zero_bridge, zero; E.binary E.Plus ab zero, ab ])
             (low_zero_mask_proof db kv))))
     in
-    match expression with
+    let reduced_bilinear () =
+      let factors = function
+        | E.Binary { f = E.Mul; x; y; _ } -> [ x, y; y, x ]
+        | _ -> []
+      in
+      let minus_two base = function
+        | E.Binary { f = E.Mul; x; y; _ } ->
+            (is_number (Z.sub (Z.shift_left Z.one width) (Z.of_int 2)) x && ac_same y base)
+            || (is_number (Z.sub (Z.shift_left Z.one width) (Z.of_int 2)) y && ac_same x base)
+        | _ -> false
+      in
+      let difference = function
+        | E.Binary { f = E.Minus; x; y; _ } -> Some (x, y)
+        | E.Binary { f = E.Plus; x = E.Unary { f = E.Minus; x = b; _ }; y = bp; _ }
+        | E.Binary { f = E.Plus; x = bp; y = E.Unary { f = E.Minus; x = b; _ }; _ } ->
+            Some (bp, b)
+        | _ -> None
+      in
+      let expected_tail bp b = function
+        | E.Binary { f = E.Minus; x = db; y; _ } ->
+            ac_same y b && (match db with
+              | E.Binary { f = E.Minus; x; y; _ } -> ac_same x bp && ac_same y b
+              | _ -> false)
+        | E.Binary { f = E.Plus; x; y; _ } ->
+            (ac_same x bp && minus_two b y) || (ac_same y bp && minus_two b x)
+        | _ -> false
+      in
+      match expression with
+      | E.Binary { f = E.Minus; x; y; _ } ->
+          factors x |> List.concat_map (fun (db, ap) ->
+            factors y |> List.filter_map (fun (tail, a) ->
+              match difference db with
+              | Some (bp, b) ->
+                  (match xor_parts ap |> List.find_opt (fun (_,_,base) -> ac_same base a),
+                         xor_parts bp |> List.find_opt (fun (_,_,base) -> ac_same base b) with
+                  | Some (ap, u, a), Some (bp, v, b)
+                    when expected_tail bp b tail ->
+                      let da = E.binary E.Minus ap a and db = E.binary E.Minus bp b in
+                      let ku = low_zero_bits u and kv = low_zero_bits v in
+                      if ku < 1 || kv < 1 || ku + kv < width then None
+                      else Option.bind (low_zero_mask_proof da ku) (fun ea ->
+                        Option.map (fun eb ->
+                          let da_m = E.binary E.And (top_mask width ku) da
+                          and db_m = E.binary E.And (top_mask width kv) db in
+                          let ab = E.binary E.Mul a b in
+                          let zero_bridge = E.binary E.Mul zero (E.binary E.Plus da db) in
+                          ab, ea @ eb @ [ E.binary E.Mul da_m db_m, zero_bridge ],
+                          [ expression, E.binary E.Plus ab (E.binary E.Mul da db);
+                            zero_bridge, zero; E.binary E.Plus ab zero, ab ])
+                          (low_zero_mask_proof db kv))
+                  | _ -> None)
+              | _ -> None)) |> List.find_opt (fun _ -> true)
+      | _ -> None
+    in
+    let normalized_expression, reassociation = match expression with
+      | E.Binary { f = E.Minus;
+                   x = E.Binary { f = E.Minus; x = top; y = first; _ };
+                   y = second; _ } ->
+          let normalized = E.binary E.Minus top (E.binary E.Plus first second) in
+          normalized, [ expression, normalized ]
+      | value -> value, []
+    in
+    match reduced_bilinear () with
+    | Some _ as result -> result
+    | None -> match normalized_expression with
     | E.Binary { f = E.Minus;
                  x = (E.Binary { f = E.Mul; x = left; y = right; _ } as top_product);
                  y = E.Binary { f = E.Plus; x = first; y = second; _ }; _ } ->
@@ -244,10 +412,12 @@ let low_zero_algebra_candidate cost expression =
                              else if correction a bp b second && correction b ap a first
                              then prove top_product ap u a bp v b second first true
                              else None)))
+        |> List.map (fun (candidate, edges, rings) ->
+               candidate, edges, reassociation @ rings)
         |> List.find_opt (fun _ -> true)
     | _ -> None
   in
-  if cost expression > 2048 then None
+  if cost expression > 16_384 then None
   else match expression with
     | E.Binary { f = E.Mul; x; y; _ } ->
         (match truncated_product x y false with
@@ -557,6 +727,17 @@ let rec peepholes evaluate expression =
       [ E.unary E.Not
           (E.binary E.Mul (E.constant (Bitvector.neg coefficient)) body) ]
   | E.Binary { f = E.And; x = E.Cst mask;
+               y = E.Unary { f = (E.Uext _ | E.Sext _); x = child; _ }; _ }
+    when Z.equal (Bitvector.value_of mask) Z.one ->
+      [ E.unary (E.Uext (E.sizeof expression - 1))
+          (E.restrict ~lo:0 ~hi:0 child) ]
+  | E.Binary { f = E.And;
+               x = E.Unary { f = (E.Uext _ | E.Sext _); x = child; _ };
+               y = E.Cst mask; _ }
+    when Z.equal (Bitvector.value_of mask) Z.one ->
+      [ E.unary (E.Uext (E.sizeof expression - 1))
+          (E.restrict ~lo:0 ~hi:0 child) ]
+  | E.Binary { f = E.And; x = E.Cst mask;
                y = E.Unary { f = (E.Uext _ | E.Sext _);
                              x = E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }; _ }; _ }
   | E.Binary { f = E.And;
@@ -816,6 +997,41 @@ let rec peepholes evaluate expression =
         in
         factor E.Xor E.And E.And @ factor E.Or E.And E.And
         @ factor E.And E.Or E.Or
+      in
+      let complement_product () =
+        if f <> E.Mul then []
+        else
+          let rec sum_terms = function
+            | E.Binary { f = E.Plus; x; y; _ } -> sum_terms x @ sum_terms y
+            | term -> [ term ]
+          in
+          let combine negated other = match negated with
+            | E.Unary { f = E.Not; x = a; _ } ->
+                let terms = sum_terms other in
+                let one, rest = List.partition (is_number Z.one) terms in
+                let complement = function
+                  | E.Unary { f = E.Not; x; _ } -> Some x
+                  | E.Binary { f = E.And; x; y; _ } ->
+                      (match x, y with
+                      | E.Unary { f = E.Not; x = p; _ }, q
+                      | q, E.Unary { f = E.Not; x = p; _ } ->
+                          Some (E.binary E.Or p (E.unary E.Not q))
+                      | _ -> None)
+                  | _ -> None
+                in
+                (match one, rest with
+                | [ _ ], [ first; second ] ->
+                    (match complement first, complement second with
+                    | Some c, None ->
+                        [ E.binary E.Mul (E.binary E.Plus a (integer width 1))
+                            (E.binary E.Minus c second) ]
+                    | None, Some c ->
+                        [ E.binary E.Mul (E.binary E.Plus a (integer width 1))
+                            (E.binary E.Minus c first) ]
+                    | _ -> [])
+                | _ -> [])
+            | _ -> []
+          in combine x y @ combine y x
       in
       let boolean_factoring_candidates = boolean_factoring () in
       let shifted_uext_packing () =
@@ -1769,7 +1985,8 @@ let rec peepholes evaluate expression =
                 | _ -> [])
         | _ -> []
       in
-      folded @ xor_delta () @ parity_xor () @ boolean_factoring_candidates
+      folded @ xor_delta () @ parity_xor () @ complement_product ()
+      @ boolean_factoring_candidates
       @ flat_concat_merge () @ bitwise_concat_factoring () @ limb_recombination ()
       @ shifted_uext_packing () @ wrap_extend ()
       @ signed_division () @ ite_cancellation ()
