@@ -4879,3 +4879,55 @@ Relative to Milestone 104, boundary exact counts improve by 9 at 64 bits and by
 width; typed64 nested-flag arithmetic rises from 2/8 to 4/8 and predicate
 routing from 20/24 to 22/24. On unseen 32/16-bit suites, nested flags reach 7/8
 and predicate routing reaches 23/24. Smoke retains the `0.7797x` record.
+
+## Milestone-109 final overnight verification
+
+The exact verified Round-109 binary (`4025674`) was rebuilt and audited across
+eight suites sequentially at eight workers with proof-first replay and
+ground-truth cost-only measurement. All 2,786/2,786 rows independently replay
+with zero refutations, unknowns, errors, or audit timeouts. Validation splits
+and the balanced v1 panel remained aggregate-only; no individual validation or
+held-out case, expression, identifier, output, or certificate was inspected.
+
+| Suite | Established | Strict | Exact <= reference | Quality | Wall time |
+|---|---:|---:|---:|---:|---:|
+| regression smoke | 62/62 | 62 | 57/58 eligible | 0.7797x | 23.1s |
+| v2 core64 | 660/660 | 660 | 546/660 | — | 343.1s |
+| v2 core32 | 660/660 | 660 | 551/660 | — | 298.1s |
+| v2 core16 | 660/660 | 660 | 550/660 | — | 281.9s |
+| v2 typed64 | 208/208 | 204 | 190/208 | — | 122.5s |
+| v2 typed32 | 208/208 | 204 | 197/208 | — | 116.5s |
+| v2 typed16 | 208/208 | 204 | 197/208 | — | 115.5s |
+| v1 held-out balanced64 | 120/120 | 112 | 68/112 transformed | 1.5261x | 57.4s |
+
+Core cross-width detail:
+
+| Width/panel | Established | Exact <= reference | Quality |
+|---|---:|---:|---:|
+| core64 capabilities | 448/448 | 393/448 | 1.1267x |
+| core64 OSES-inspired | 190/190 | 131/190 | 1.6692x |
+| core64 regression | 22/22 | 22/22 | 1.0000x |
+| core32 capabilities | 448/448 | 387/448 | 1.1687x |
+| core32 OSES-inspired | 190/190 | 142/190 | 1.4884x |
+| core32 regression | 22/22 | 22/22 | 1.0000x |
+| core16 capabilities | 448/448 | 387/448 | 1.1750x |
+| core16 OSES-inspired | 190/190 | 141/190 | 1.4528x |
+| core16 regression | 22/22 | 22/22 | 1.0000x |
+
+Aggregate-only core validation records are 101/124 at `1.2886x` for 64 bits,
+104/125 at `1.2031x` for 32 bits, and 92/111 at `1.2765x` for the newly audited
+16-bit core suite. Compared with Milestone 104, total core32 exact improves from
+533/660 to 551/660; core16 establishes a new 550/660 portability baseline.
+
+Typed cross-width detail:
+
+| Width | Boundaries exact / quality | Regression | Aggregate val exact / quality |
+|---|---:|---:|---:|
+| 64 | 182/200 at 1.0639x | 8/8 | 42/47 at 1.0906x |
+| 32 | 189/200 at 1.0410x | 8/8 | 28/31 at 1.1066x |
+| 16 | 189/200 at 1.0457x | 8/8 | 47/48 at 0.9960x |
+
+The strictly held-out v1 aggregate has 8/8 unchanged controls and 112/112
+strictly reduced transformed rows. It records 68/112 transformed exact at
+`1.5261x`, improving on Milestone 104's 67/112 at `1.5469x`. Total sequential
+wall time for all eight suites was 1,358.2 seconds.
