@@ -1321,17 +1321,22 @@ let semilinear_masked_complement_sum_candidate cost expression =
   let xor_parts=function E.Binary { f=E.Xor;x;y;_ }->[x,y;y,x]|_->[]in
   let terms=signed true[]expression in
   let complements=terms|>List.filter_map(function
-    |true,E.Unary { f=E.Not;x=m;_ }->Some m|_->None)in
-  let answer=List.find_map(fun m->
+    |true,(E.Unary { f=E.Not;x=m;_ }as complement)->Some(m,complement)
+    |true,(E.Cst value as complement)->
+        let width=Bitvector.size_of value in
+        let mask=Z.pred(Z.shift_left Z.one width)in
+        Some(constant width(Z.logand(Z.lognot(Bitvector.value_of value))mask),complement)
+    |_ ->None)in
+  let answer=List.find_map(fun(m,complement)->
     let positives=terms|>List.filter_map(function
       |true,value->and_parts value|>List.find_map(fun(mm,a)->if E.is_equal m mm then Some a else None)
       |_ ->None)in
     List.find_map(fun a->
       terms|>List.find_map(function
-        |false,value->and_parts value|>List.find_map(fun(mask,payload)->match mask with
-          |E.Unary { f=E.Not;x=mm;_ }when E.is_equal m mm->
-              xor_parts payload|>List.find_map(fun(aa,b)->if E.is_equal a aa then Some b else None)
-          |_ ->None)
+        |false,value->and_parts value|>List.find_map(fun(mask,payload)->
+          if E.is_equal mask complement then
+            xor_parts payload|>List.find_map(fun(aa,b)->if E.is_equal a aa then Some b else None)
+          else None)
         |_ ->None)
       |>Option.map(fun b->E.unary E.Not(E.binary E.Xor a(E.binary E.Or m b))))positives)complements in
   match answer with Some candidate when cost candidate<cost expression->Some(candidate,[expression,candidate])|_->None

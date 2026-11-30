@@ -596,10 +596,24 @@ let low_zero_algebra_candidate_extended cost expression =
     | E.Binary { f = E.Minus; _ } -> bilinear ()
     | _ -> None
 
+let restrict_pullup_candidate cost expression =
+  let candidate=match expression with
+    |E.Binary { f=(E.And|E.Or|E.Xor as operation);
+        x=E.Unary { f=E.Restrict { lo=0;hi=left_hi };x=left;_ };
+        y=E.Unary { f=E.Restrict { lo=0;hi=right_hi };x=right;_ };_ }
+      when left_hi=right_hi&&E.sizeof left=E.sizeof right->
+        Some(E.restrict~lo:0~hi:left_hi(E.binary operation left right))
+    |_ ->None in
+  match candidate with Some value when cost value<cost expression->Some value|_->None
+
 let low_zero_ideal_candidate cost expression = match expression with
   |E.Binary { f=E.And;_ }|E.Unary { f=E.Restrict { lo=0;_ };_ }->
       low_zero_algebra_candidate_extended cost expression
   |_ ->None
+
+let low_zero_local_candidate cost expression = match expression with
+  |E.Binary { f=E.And;_ }|E.Unary { f=E.Restrict { lo=0;_ };_ }->None
+  |_ ->low_zero_algebra_candidate_extended cost expression
 
 let low_zero_algebra_candidate cost expression = match expression with
   |E.Binary { f=E.And;_ }|E.Unary { f=E.Restrict { lo=0;_ };_ }->None

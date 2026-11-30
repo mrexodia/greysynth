@@ -34,9 +34,9 @@ let test width=
   let mask=N.top_mask width k in
   let masked value=E.binary E.And mask value in
   let expression=E.binary E.Minus(masked x)(masked(E.binary E.Plus x ideal))in
-  let candidate,equalities,rings=match N.high_mask_ideal_cancel_candidate U.size_of_expr expression with
+  let candidate,equalities,linear,rings=match N.high_mask_ideal_cancel_candidate U.size_of_expr expression with
     |Some value->value|None->failwith"high-mask"in
-  accept expression candidate equalities[]rings;
+  accept expression candidate equalities linear rings;
   let shared=E.binary E.Lsl h(c width k)in
   let p=v"r104_p"width in
   let complement=E.unary E.Minus a in

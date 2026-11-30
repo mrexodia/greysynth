@@ -621,21 +621,29 @@ let deep_opaque_ring_polynomial_candidate cost expression =
     |_ ->false in
   if cost expression<16||cost expression>16384||not(has_nonlinear_mul expression)
   then None else
+  let direct=Nodes.create 256 in
+  let rec collect node =
+    if not(Nodes.mem direct node)then(
+      Nodes.add direct node();match node with
+      |E.Unary { f=E.Minus;x;_ }->collect x
+      |E.Binary { f=(E.Plus|E.Minus|E.Mul);x;y;_ }->collect x;collect y
+      |_ ->())in
+  collect expression;
   let memo=Nodes.create 128 and bridges=ref[]in
   let rec rewrite node=match Nodes.find_opt memo node with Some value->value|None->
     let value=match node with
       |E.Unary { f=E.Minus;x;_ }->E.unary E.Minus(rewrite x)
       |E.Binary { f=(E.Plus|E.Minus|E.Mul as f);x;y;_ }->E.binary f(rewrite x)(rewrite y)
       |(E.Unary { f=E.Not;x;_ }as original)->
+          let paired=Nodes.mem direct x in
           let ring=match x with
             |E.Unary { f=E.Minus;_ }|E.Binary { f=(E.Plus|E.Minus|E.Mul);_ }->true|_->false in
-          let canonical=if ring then
+          let canonical=if ring||paired then
               E.binary E.Minus(E.unary E.Minus(rewrite x))(constant(E.sizeof x)Z.one)
             else E.unary E.Not(rewrite x)in
           if not(E.is_equal original canonical)then bridges:=(original,canonical)::!bridges;
           canonical
       |(E.Binary { f=(E.And|E.Or|E.Xor as operation);x;y;_ }as original)->
-          let x=rewrite x and y=rewrite y in
           let canonical=match operation,x,y with
             |E.Xor,E.Unary { f=E.Not;x=a;_ },b
             |E.Xor,b,E.Unary { f=E.Not;x=a;_ }->

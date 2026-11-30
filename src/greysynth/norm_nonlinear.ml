@@ -1469,10 +1469,12 @@ let high_mask_ideal_cancel_candidate cost expression =
               let masked_candidate=rebuild((residual_positive,masked_i)::remaining)in
               let normalized_terms=Array.to_list terms|>List.mapi(fun index term->
                 if index=i&&E.is_equal left perturbed then fst term,distributed
-                else if index=j&&E.is_equal right perturbed then fst term,distributed else term)in
+                else if index=j&&E.is_equal right perturbed then fst term,distributed
+                else if index=i||index=j then fst term,masked base else term)in
               let normalized=rebuild normalized_terms in
               if cost candidate>=cost expression then None
-              else Some(candidate,List.rev !complement_bridges@low_edges@[masked_perturbed,distributed],
+              else Some(candidate,low_edges@[masked_perturbed,distributed],
+                List.rev !complement_bridges,
                 List.rev !canonical_ring_bridges@
                 [perturbed_body,canonical_body;
                  expression,rebuild(Array.to_list terms);normalized,masked_candidate]))

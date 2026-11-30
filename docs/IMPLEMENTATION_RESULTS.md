@@ -4776,3 +4776,56 @@ capabilities gains five exact hits, dev gains three, total exact rises from
 XOR-product triangles jumps from 28/39 to 34/39 exact and improves from
 `1.244x` to `1.075x`. Crossed-radix retains 7/18 and correlated divided
 difference retains 2/8. No individual validation case was inspected.
+
+## Round 108 canonical high masks and semilinear complements
+
+Round 108 fixes high-mask ideal cancellation so both the perturbed term and its
+unperturbed partner are rebuilt from the same canonical base. Arithmetic and
+Boolean complement bridges now travel through the linear-MBA channel while the
+remaining distribution is closed by ring proof. The round also adds constant
+complement masks to semilinear masked-sum recovery and introduces a strictly
+decreasing bitwise low-slice pull-up candidate.
+
+Deep opaque polynomial normalization now substitutes paired `E`/`~E` only at
+ring positions; it no longer descends into Boolean atoms such as `(~x) & y`.
+New high-mask and low-slice ideal candidates remain isolated from e-graph local
+candidate enumeration, preserving nonlinear extraction regressions and narrow
+Carmichael arithmetic. `src/proof/rewrite_proof.ml` is unchanged.
+
+`test/round108_test.ml` covers bitwise restrict pull-up and constant semilinear
+masks at widths 8/16/32/64. The Round-104 high-mask tests were updated for the
+separate linear bridge channel. `make test-fast`, the focused normalization
+regression, and the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate
+pass.
+
+The focused 12-case gate establishes and independently replays every row with
+zero refutations, unknowns, errors, or audit timeouts. `76233889...` reaches its
+20-node reference and `26beca3d...` remains exact at 30. Larger bilinear,
+feedback, paired-complement, and cyclic cases remain above reference.
+
+Proof-first artifacts are `/tmp/r108-smoke/out.jsonl` and
+`/tmp/r108-v2-core64/out.jsonl`; score output is
+`/tmp/r108-v2-core64-score.txt`. Smoke establishes 62/62 strict reductions,
+57/58 eligible exact, and retains the `0.7797x` record with zero refutations,
+unknowns, errors, or audit timeouts in 22.0 seconds.
+
+| Round-108 core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 398/448 (88.8%) | 448 | 1.0907x |
+| mba-oses-inspired-v2 | 190/190 | 134/190 (70.5%) | 190 | 1.5083x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Round-108 core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 430/514 (83.7%) | 514 | 1.2058x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 102/124 (82.3%) | 124 | 1.1824x |
+
+Core64 establishes 660/660 with 660 strict reductions and zero refutations,
+unknowns, errors, or audit timeouts in 337.7 seconds. Relative to Round 107,
+OSES gains one exact hit and aggregate-only validation gains one, setting a new
+validation record of 102/124 and improving quality from `1.2267x` to `1.1824x`.
+OSES skew-cube product differences rises from 7/18 to 9/18 exact, and dependent
+feedback quality improves from `1.490x` to `1.384x`. Parallel exact totals vary
+slightly to 554/660; every output remains strictly reduced and independently
+proved. No individual validation case was inspected.

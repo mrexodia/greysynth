@@ -1106,9 +1106,10 @@ let run_passes gt obf =
             | _ -> result
           in
           let result = match Normalization.high_mask_ideal_cancel_candidate size_of_expr result with
-            | Some (candidate, equalities, ring_equalities)
+            | Some (candidate, equalities, linear_mba_equalities, ring_equalities)
               when Rewrite.accepts_compositional ~pass:"final-high-mask-ideal"
-                     ~equalities ~ring_equalities result candidate -> candidate
+                     ~equalities ~linear_mba_equalities ~ring_equalities
+                     result candidate -> candidate
             | _ -> result
           in
           let result = match Normalization.masked_complement_delta_candidate size_of_expr result with
