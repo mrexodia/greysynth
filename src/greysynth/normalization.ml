@@ -247,6 +247,11 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
           when Rewrite.accepts_compositional ~pass:"dag-mask-conjunction" ~equalities:[]
                  ~linear_mba_equalities !result candidate -> result := candidate
         | _ -> ());
+        (match boolean_overlap_sum_candidate cost !result with
+        |Some(candidate,linear_mba_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-boolean-overlap-sum"
+                 ~equalities:[] ~linear_mba_equalities !result candidate->result:=candidate
+        |_ ->());
         (match shannon_davio_linear_candidate cost !result with
         | Some (candidate, ring_equalities, linear_mba_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-shannon-davio"

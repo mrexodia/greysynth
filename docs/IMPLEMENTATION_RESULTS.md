@@ -4931,3 +4931,51 @@ The strictly held-out v1 aggregate has 8/8 unchanged controls and 112/112
 strictly reduced transformed rows. It records 68/112 transformed exact at
 `1.5261x`, improving on Milestone 104's 67/112 at `1.5469x`. Total sequential
 wall time for all eight suites was 1,358.2 seconds.
+
+## Round 111 zero-SMT Boolean overlap cleanup
+
+Round 111 profiles the order-three timeout path and identifies repeated
+`dag-shannon-davio` proof attempts as the four one-second inconclusive queries.
+Aggressive global SMT-budget and zero-SMT gating experiments were rejected
+because they regressed crossed-radix and e-graph extraction gates. The shipped
+change is the safe O(1), zero-SMT precursor for the universal overlap identities
+`(a & b) + (a | b)`, `(a & b) + (a ^ b)`, and `(a | b) - (a & b)`. It runs
+before Shannon/Davio and certifies through `linear_mba_mod2w`.
+
+`test/round111_test.ml` covers all three overlap identities and every commuted
+arithmetic-mux orientation at widths 16/32/64 with independent replay.
+`make test-fast`, focused normalization and crossed-radix regressions, and the
+complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate pass after one
+contention-sensitive retry. `src/proof/rewrite_proof.ml` is unchanged.
+
+The six-case development gate establishes and independently replays every row
+with zero refutations, unknowns, errors, or audit timeouts. `24949dce...`
+retains exact cost 20, `95974251...` retains 26, and `02d62080...` reaches 11;
+the second crossed-radix and two cyclic cases remain unresolved. The profiled
+case still spends roughly four seconds in non-proof candidate work, so the
+sub-second target is not claimed.
+
+Proof-first artifacts are `/tmp/r111-smoke/out.jsonl`,
+`/tmp/r111-v2-core64/out.jsonl`, and `/tmp/r111-v2-core32/out.jsonl`. All 1,382
+rows establish with zero refutations, unknowns, errors, or audit timeouts.
+Smoke retains 62/62 strict reductions, 57/58 eligible exact, and `0.7797x` in
+20.3 seconds.
+
+| Round-111 core panel | core64 exact / quality | core32 exact / quality |
+|---|---:|---:|
+| capabilities | 396/448 at 1.1006x | 390/448 at 1.1693x |
+| OSES-inspired | 138/190 at 1.4875x | 148/190 at 1.3583x |
+| regression | 22/22 at 1.0000x | 22/22 at 1.0000x |
+
+| Aggregate split | core64 | core32 |
+|---|---:|---:|
+| dev | 433/514 at 1.1984x | 429/513 at 1.2346x |
+| regression | 22/22 at 1.0000x | 22/22 at 1.0000x |
+| val | 101/124 at 1.2268x | 109/125 at 1.1749x |
+
+Core64 completes in 331.7 seconds and core32 in 284.5 seconds. Relative to
+Milestone 109, total exact rises from 546/660 to 556/660 at 64 bits and from
+551/660 to 560/660 at 32 bits. Core64 capabilities gains three exact hits and
+OSES gains seven; core32 capabilities gains three, OSES gains six, and
+aggregate-only validation gains five. The unseen-width order-three family
+remains unresolved at 0/18. No individual validation case was inspected.

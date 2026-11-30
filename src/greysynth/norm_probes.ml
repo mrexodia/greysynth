@@ -123,6 +123,12 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
           poly_equalities=[]; linear_mba_equalities; semilinear_mba_equalities=[];
           allow_equal_cost=false } :: !candidates)
     (mask_conjunction_candidate cost expression);
+  Option.iter (fun (candidate, linear_mba_equalities) ->
+      candidates :=
+        { expr=candidate; pass="boolean-overlap-sum"; equalities=[]; ring_equalities=[];
+          poly_equalities=[]; linear_mba_equalities; semilinear_mba_equalities=[];
+          allow_equal_cost=false } :: !candidates)
+    (boolean_overlap_sum_candidate cost expression);
   Option.iter (fun (candidate, ring_equalities, linear_mba_equalities) ->
       candidates :=
         { expr=candidate; pass="shannon-davio"; equalities=[]; ring_equalities;

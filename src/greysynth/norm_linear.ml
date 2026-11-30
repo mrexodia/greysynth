@@ -1311,6 +1311,23 @@ let high_shift_xor_candidate cost expression =
     |_ ->()
   done done;!answer
 
+let boolean_overlap_sum_candidate cost expression =
+  let parts operation=function
+    |E.Binary { f;x;y;_ }when f=operation->[x,y;y,x]|_->[]in
+  let same_pair left right=List.exists(fun(a,b)->
+    List.exists(fun(c,d)->E.is_equal a c&&E.is_equal b d)(right))left in
+  let candidate=match expression with
+    |E.Binary { f=E.Plus;x;y;_ }->
+        if same_pair(parts E.And x)(parts E.Or y)||same_pair(parts E.And y)(parts E.Or x)
+        then let a,b=List.hd(if parts E.And x<>[]then parts E.And x else parts E.And y)in Some(E.binary E.Plus a b)
+        else if same_pair(parts E.And x)(parts E.Xor y)||same_pair(parts E.And y)(parts E.Xor x)
+        then let a,b=List.hd(if parts E.And x<>[]then parts E.And x else parts E.And y)in Some(E.binary E.Or a b)
+        else None
+    |E.Binary { f=E.Minus;x;y;_ }when same_pair(parts E.Or x)(parts E.And y)->
+        let a,b=List.hd(parts E.Or x)in Some(E.binary E.Xor a b)
+    |_ ->None in
+  match candidate with Some value when cost value<cost expression->Some(value,[expression,value])|_->None
+
 let semilinear_masked_complement_sum_candidate cost expression =
   let rec signed positive result=function
     |E.Binary { f=E.Plus;x;y;_ }->signed positive(signed positive result x)y
