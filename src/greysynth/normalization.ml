@@ -209,6 +209,18 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         |Some candidate when try_smt(fun()->Rewrite.accepts ~timeout:0.15
              ~pass:"dag-high-shift-xor" !result candidate)->result:=candidate
         |_ ->());
+        (match nested_borrow_flag_candidate cost !result with
+        |Some candidate when try_smt(fun()->Rewrite.accepts ~timeout:0.25
+             ~pass:"dag-nested-borrow-flag" !result candidate)->result:=candidate
+        |_ ->());
+        (match typed_demorgan_mux_candidate cost !result with
+        |Some candidate when try_smt(fun()->Rewrite.accepts ~timeout:0.15
+             ~pass:"dag-typed-demorgan-mux" !result candidate)->result:=candidate
+        |_ ->());
+        (match typed_barrel_decoder_candidate cost !result with
+        |Some candidate when try_smt(fun()->Rewrite.accepts ~timeout:0.25
+             ~pass:"dag-typed-barrel-decoder" !result candidate)->result:=candidate
+        |_ ->());
         (match restrict_pullup_candidate cost !result with
         |Some candidate when try_smt(fun()->Rewrite.accepts ~allow_equal_cost:true
              ~timeout:0.15 ~pass:"dag-restrict-pullup" !result candidate)->result:=candidate

@@ -32,7 +32,7 @@ test:
 	python3 -m unittest scripts/test_adapt_dataset.py
 
 test-fast:
-	GREYSYNTH_REQUIRE_SOLVER=1 dune runtest test/parser_test.exe test/proof_test.exe test/sample_evaluator_test.exe test/synth_backends_test.exe test/round101_test.exe test/round103_test.exe test/round104_test.exe test/round105_test.exe test/round106_test.exe test/round107_test.exe test/round108_test.exe --force
+	GREYSYNTH_REQUIRE_SOLVER=1 dune runtest test/parser_test.exe test/proof_test.exe test/sample_evaluator_test.exe test/synth_backends_test.exe test/round101_test.exe test/round103_test.exe test/round104_test.exe test/round105_test.exe test/round106_test.exe test/round107_test.exe test/round108_test.exe test/round109_test.exe --force
 	python3 test/audit_test.py
 	python3 -m unittest scripts/test_adapt_dataset.py
 

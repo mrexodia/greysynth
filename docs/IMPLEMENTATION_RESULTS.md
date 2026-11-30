@@ -4829,3 +4829,53 @@ OSES skew-cube product differences rises from 7/18 to 9/18 exact, and dependent
 feedback quality improves from `1.490x` to `1.384x`. Parallel exact totals vary
 slightly to 554/660; every output remains strictly reduced and independently
 proved. No individual validation case was inspected.
+
+## Round 109 typed Wave 9
+
+Round 109 adds typed-only compiler recovery for sign-bit-flipped comparisons,
+guarded shift clamps, nested limb borrow flags, De Morgan predicate muxes, and
+half-word barrel decoders. The rules are structurally gated on `Ite`, typed
+comparisons, casts, slices, concatenation, or shifts, so pure core MBA inputs
+incur no new candidate work. All rewrites remain SMT/proof-gated and
+`src/proof/rewrite_proof.ml` is unchanged.
+
+The sign-flip rule converts unsigned comparisons under sign-bit/low-mask XORs
+to signed comparisons, including complemented operands. Guarded movement
+reconstructs compact concatenated shift counts from clamp ITEs. Nested borrow
+flags recombine adjacent high/low limbs and apply iteratively to deeper chains.
+The barrel decoder pass recognizes power-of-two word decoders and reconstructs
+the original full shift amount. Predicate mux cleanup recovers the typed ITE
+from its De Morgan mask form.
+
+`test/round109_test.ml` covers all four engines at widths 16/32/64 with
+independent certificate replay. The 12-case typed64 development gate establishes
+and replays every row with zero refutations, unknowns, errors, or audit
+timeouts. Guarded movement reaches all three references, two nested-flag rows
+reach 48, and both sign-flipped comparison rows beat their references; the
+largest barrel and one four-limb borrow case remain unresolved. `make test-fast`
+and the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate pass after
+a contention-sensitive retry.
+
+All three typed suites and smoke ran sequentially with eight workers and
+proof-first replay. Every one of the 686 rows is established with zero
+refutations, unknowns, errors, or audit timeouts. Typed validation remained
+aggregate-only; no individual validation case was inspected.
+
+| Round-109 suite | Established | Strict | Exact <= reference | Quality | Wall time |
+|---|---:|---:|---:|---:|---:|
+| typed64 | 208/208 | 204 | 191/208 | — | 122.0s |
+| typed32 | 208/208 | 204 | 197/208 | — | 116.3s |
+| typed16 | 208/208 | 204 | 197/208 | — | 114.9s |
+| regression smoke | 62/62 | 62 | 57/58 eligible | 0.7797x | 20.7s |
+
+| Width | Boundaries exact / quality | Regression | Aggregate val exact / quality |
+|---|---:|---:|---:|
+| 64 | 183/200 (91.5%) at 1.0612x | 8/8 | 42/47 at 1.0906x |
+| 32 | 189/200 (94.5%) at 1.0414x | 8/8 | 28/31 at 1.1066x |
+| 16 | 189/200 (94.5%) at 1.0457x | 8/8 | 47/48 at 0.9960x |
+
+Relative to Milestone 104, boundary exact counts improve by 9 at 64 bits and by
+14 at both unseen widths. Typed guarded movement reaches 18/18 exact at every
+width; typed64 nested-flag arithmetic rises from 2/8 to 4/8 and predicate
+routing from 20/24 to 22/24. On unseen 32/16-bit suites, nested flags reach 7/8
+and predicate routing reaches 23/24. Smoke retains the `0.7797x` record.

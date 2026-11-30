@@ -93,6 +93,12 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
   Option.iter (fun candidate ->
       candidates := direct "high-shift-xor" candidate :: !candidates)
     (high_shift_xor_candidate cost expression);
+  Option.iter (fun candidate ->candidates:=direct "nested-borrow-flag" candidate::!candidates)
+    (nested_borrow_flag_candidate cost expression);
+  Option.iter (fun candidate ->candidates:=direct "typed-demorgan-mux" candidate::!candidates)
+    (typed_demorgan_mux_candidate cost expression);
+  Option.iter (fun candidate ->candidates:=direct "typed-barrel-decoder" candidate::!candidates)
+    (typed_barrel_decoder_candidate cost expression);
   Option.iter (fun (candidate, semilinear_mba_equalities) ->
       candidates :=
         { expr=candidate; pass="semilinear-mask-sum"; equalities=[]; ring_equalities=[];

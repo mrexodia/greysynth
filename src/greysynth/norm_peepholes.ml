@@ -596,6 +596,95 @@ let low_zero_algebra_candidate_extended cost expression =
     | E.Binary { f = E.Minus; _ } -> bilinear ()
     | _ -> None
 
+let nested_borrow_flag_candidate cost expression =
+  let unextend target=function
+    |E.Unary { f=E.Uext amount;x;_ }when amount=target->Some x|_->None in
+  let subtraction target=function
+    |E.Binary { f=E.Minus;x=E.Binary { f=E.Minus;x=left;y=right;_ };y=flag;_ }->
+        Option.bind(unextend 1 left)(fun a->Option.bind(unextend 1 right)(fun b->
+          Option.map(fun c->a,b,Some c)(unextend target flag)))
+    |E.Binary { f=E.Minus;x=left;y=right;_ }->
+        Option.bind(unextend 1 left)(fun a->Option.map(fun b->a,b,None)(unextend 1 right))
+    |_ ->None in
+  let merge high low = match high,low with
+    |E.Unary { f=E.Restrict { lo;hi };x=base;_ },
+     E.Unary { f=E.Restrict { lo=0;hi=low_hi };x=other;_ }
+      when E.is_equal base other&&lo=low_hi+1&&hi=E.sizeof base-1->base
+    |_ ->E.binary E.Concat high low in
+  match expression with
+  |E.Unary { f=E.Restrict { lo;hi };x=upper;_ }when lo=hi->
+      (match subtraction hi upper with
+      |Some(hi_a,hi_b,Some(E.Unary { f=E.Restrict { lo=bl;hi=bh };x=lower;_ }))
+        when bl=bh&&bl=hi->
+          (match subtraction hi lower with
+          |Some(lo_a,lo_b,cin)->
+              let a=merge hi_a lo_a and b=merge hi_b lo_b in
+              if E.sizeof a<>E.sizeof b then None else
+              let wide=E.sizeof a in
+              let raw=E.binary E.Minus(E.unary(E.Uext 1)a)(E.unary(E.Uext 1)b)in
+              let raw=match cin with None->raw|Some bit->
+                E.binary E.Minus raw(E.unary(E.Uext wide)bit)in
+              let candidate=E.restrict~lo:wide~hi:wide raw in
+              if cost candidate<cost expression then Some candidate else None
+          |_ ->None)
+      |_ ->None)
+  |_ ->None
+
+let typed_demorgan_mux_candidate cost expression =
+  let and_parts=function E.Binary { f=E.And;x;y;_ }->[x,y;y,x]|_->[]in
+  let or_parts=function E.Binary { f=E.Or;x;y;_ }->[x,y;y,x]|_->[]in
+  let mask=function
+    |E.Unary { f=E.Sext extension;x=condition;_ }
+      when E.sizeof condition=1&&extension=E.sizeof expression-1->Some condition
+    |_ ->None in
+  let answer=and_parts expression|>List.find_map(fun(left,right)->match left with
+    |E.Unary { f=E.Not;x=masked;_ }->
+        and_parts masked|>List.find_map(fun(mask_node,a)->
+          Option.bind(mask mask_node)(fun condition->
+            or_parts right|>List.find_map(fun(not_b,other_mask)->match not_b with
+              |E.Unary { f=E.Not;x=b;_ }when E.is_equal mask_node other_mask->
+                  Some(E.ite condition(E.unary E.Not a)(E.unary E.Not b))
+              |_ ->None)))
+    |_ ->None)in
+  match answer with Some candidate when cost candidate<cost expression->Some candidate|_->None
+
+let typed_barrel_decoder_candidate cost expression =
+  let width=E.sizeof expression in
+  if width<4||(width land(width-1))<>0 then None else
+  let bits=Z.trailing_zeros(Z.of_int width)in
+  let count_of_amount=function
+    |E.Unary { f=E.Uext _;
+        x=E.Unary { f=E.Restrict { lo=0;hi };x=count;_ };_ }
+      when hi=bits-2&&E.sizeof count=bits+1->Some count
+    |_ ->None in
+  let rec find_shift=function
+    |E.Binary { f=(E.Lsr|E.Lsl as operation);x=raw_source;y=amount;_ }
+      when E.sizeof raw_source=width->
+        let source=match operation,raw_source with
+          |E.Lsl,E.Ite { t=E.Binary { f=E.Concat;_ };e;_ }->e
+          |E.Lsl,E.Ite { t;e=E.Binary { f=E.Concat;_ };_ }->t
+          |_ ->raw_source in
+        Option.map(fun count->operation,source,count)(count_of_amount amount)
+    |E.Unary { x;_ }->find_shift x
+    |E.Binary { x;y;_ }->(match find_shift x with Some _ as result->result|None->find_shift y)
+    |E.Ite { c;t;e;_ }->(match find_shift c with Some _ as result->result|None->
+        match find_shift t with Some _ as result->result|None->find_shift e)
+    |_ ->None in
+  let rec find_count=function
+    |E.Unary { f=E.Restrict _;x=count;_ } when E.sizeof count=bits+1->Some count
+    |E.Unary { x;_ }->find_count x
+    |E.Binary { x;y;_ }->(match find_count x with Some _ as result->result|None->find_count y)
+    |E.Ite { c;t;e;_ }->(match find_count c with Some _ as result->result|None->
+        match find_count t with Some _ as result->result|None->find_count e)
+    |_ ->None in
+  let candidate=match expression with
+    |E.Ite _->Option.map(fun(operation,source,count)->
+        E.binary operation source(E.unary(E.Uext(width-bits-1))count))(find_shift expression)
+    |E.Binary { f=E.Asr;x=source;y=(E.Ite _ as amount);_ }->
+        Option.map(fun count->E.binary E.Asr source(E.unary(E.Uext(width-bits-1))count))(find_count amount)
+    |_ ->None in
+  match candidate with Some value when cost value<cost expression->Some value|_->None
+
 let restrict_pullup_candidate cost expression =
   let candidate=match expression with
     |E.Binary { f=(E.And|E.Or|E.Xor as operation);
@@ -2137,6 +2226,20 @@ let rec peepholes evaluate expression =
                && Bitvector.equal left_mask (Bitvector.lognot right_mask) -> [ left ]
         | _ -> []
       in
+      let guarded_shift_clamp () =
+        if f<>E.Lsr&&f<>E.Asr then[]else
+        if width<4||(width land(width-1))<>0 then[]else
+        let bits=Z.trailing_zeros(Z.of_int width)in
+        match y with
+        |E.Ite { c=guard;t=E.Cst clamp;e=E.Unary { f=E.Uext _;x=amount;_ };_ }
+          when E.sizeof guard=1&&E.sizeof amount<=bits
+            &&((f=E.Asr&&Z.equal(Bitvector.value_of clamp)(Z.of_int(width-1)))
+               ||(f=E.Lsr&&Z.equal(Bitvector.value_of clamp)(Z.of_int width)))->
+            let low=if E.sizeof amount=bits then amount
+              else E.unary(E.Uext(bits-E.sizeof amount))amount in
+            let compact=E.binary E.Concat guard low in
+            [E.binary f x(E.unary(E.Uext(width-bits-1))compact)]
+        |_ ->[]in
       let guarded_shift_count () =
         if f <> E.Lsl && f <> E.Lsr then []
         else if (width land (width - 1)) <> 0 then []
@@ -2417,6 +2520,25 @@ let rec peepholes evaluate expression =
             | _ -> [])
         | _ -> []
       in
+      let sign_flip_comparison () =
+        let signed_op=match f with
+          |E.Ult->Some E.Slt|E.Ule->Some E.Sle|E.Ugt->Some E.Sgt|E.Uge->Some E.Sge
+          |_ ->None in
+        let decode value = match value with
+          |E.Binary { f=E.Xor;x=E.Cst mask;y=body;_ }
+          |E.Binary { f=E.Xor;x=body;y=E.Cst mask;_ }->
+              let bits=Bitvector.value_of mask and w=E.sizeof body in
+              let sign=Z.shift_left Z.one(w-1)in
+              if Z.equal bits sign then Some(false,body)
+              else if Z.equal bits(Z.pred sign)then Some(true,body)else None
+          |_ ->None in
+        match signed_op,decode x,decode y with
+        |Some operation,Some(left_not,left),Some(right_not,right)->
+            let left=if left_not then E.unary E.Not left else left
+            and right=if right_not then E.unary E.Not right else right in
+            if left_not&&right_not then[E.binary operation right left]
+            else[E.binary operation left right]
+        |_ ->[]in
       let identities =
         match f with
         | E.Mul when null_falling_factorial () <> [] -> null_falling_factorial ()
@@ -2633,12 +2755,13 @@ let rec peepholes evaluate expression =
         | _ -> []
       in
       folded @ xor_delta () @ parity_xor () @ complement_product ()
+      @ sign_flip_comparison ()
       @ boolean_factoring_candidates
       @ flat_concat_merge () @ bitwise_concat_factoring () @ limb_recombination ()
       @ count_assembly () @ shifted_uext_packing () @ wrap_extend ()
       @ signed_division () @ ite_cancellation ()
       @ split_limb_equality () @ split_limb_comparison () @ associated_boolean_sum ()
-      @ mask_compositions () @ guarded_shift_count () @ rotate_count_strip () @ branchless_overshift () @ barrel_shift () @ sign_mask_shift ()
+      @ mask_compositions () @ guarded_shift_clamp () @ guarded_shift_count () @ rotate_count_strip () @ branchless_overshift () @ barrel_shift () @ sign_mask_shift ()
       @ signed_mask_select () @ branchless_select () @ shift_mask () @ identities
   | E.Ite { c; t; e; _ } ->
       if same t e then [ t ]
