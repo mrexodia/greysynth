@@ -1385,8 +1385,18 @@ let arithmetic_mux_candidate cost expression =
 let shannon_davio_linear_candidate cost expression =
   let expression_cost=cost expression in
   let variable_count=List.length(Sample_evaluator.variables_of_expr expression)in
-  if expression_cost<16 || expression_cost>2048
-     || variable_count<4 || variable_count>8 then None else
+  if expression_cost<16 || expression_cost>512
+     || variable_count<4 || variable_count>8
+     ||(match expression with E.Binary { f=E.Mul;_ }->true|_->false)
+  then None else
+  let rec has_nonlinear_mul=function
+    |E.Binary { f=E.Mul;x;y;_ }->
+        (Option.is_none(constant_value x)&&Option.is_none(constant_value y))
+        ||has_nonlinear_mul x||has_nonlinear_mul y
+    |E.Unary { x;_ }->has_nonlinear_mul x
+    |E.Binary { x;y;_ }->has_nonlinear_mul x||has_nonlinear_mul y
+    |E.Ite { c;t;e;_ }->has_nonlinear_mul c||has_nonlinear_mul t||has_nonlinear_mul e
+    |_ ->false in
   let rec pure_bitwise=function
     |E.Var _->true
     |E.Cst value->Bitvector.is_zeros value||Bitvector.is_fill value
@@ -1395,8 +1405,9 @@ let shannon_davio_linear_candidate cost expression =
     |_ ->false
   in
   let direct=linear_candidates_with_rings ~max_atoms:8 ~semantic_bitwise:true cost expression
-    |>List.filter_map(fun(candidate,rings,source)->if cost candidate<expression_cost then
-      Some(candidate,rings,[source,candidate])else None)in
+    |>List.filter_map(fun(candidate,rings,source)->
+      if cost candidate<expression_cost&&not(rings<>[]&&has_nonlinear_mul source)then
+        Some(candidate,rings,[source,candidate])else None)in
   let rec signed positive result=function
     |E.Binary { f=E.Plus;x;y;_ }->signed positive(signed positive result x)y
     |E.Binary { f=E.Minus;x;y;_ }->signed(not positive)(signed positive result x)y
@@ -1405,7 +1416,8 @@ let shannon_davio_linear_candidate cost expression =
   in
   let terms=signed true[]expression in
   let signed_expr(sign,value)=if sign then value else E.unary E.Minus value in
-  let holdouts=terms|>List.mapi(fun index held->index,held)
+  let holdouts=if direct<>[]||List.length terms<2 then[]else
+    terms|>List.mapi(fun index held->index,held)
     |>List.filter_map(fun(index,((_,held_body)as held))->
       if cost held_body>4 then None else
       let rest=terms|>List.mapi(fun i value->i,value)

@@ -55,11 +55,22 @@ let dag_constant_cast_simplify expression =
   in
   visit expression
 
+let memoized_cost_function () =
+  let open Greysynth_utils.Utils in
+  let memo=Nodes.create 512 in
+  let rec cost node=match Nodes.find_opt memo node with Some value->value|None->
+    let value=match node with
+      |E.Unary { f;x;_ }->sat_add(unary_cost !cost_model f)(cost x)
+      |E.Binary { f;x;y;_ }->sat_add(binary_cost !cost_model f)(sat_add(cost x)(cost y))
+      |E.Ite { c;t;e;_ }->sat_add(conditional_cost !cost_model)(sat_add(cost c)(sat_add(cost t)(cost e)))
+      |_ ->1 in
+    Nodes.add memo node value;value in cost
+
 let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
     ?(smt_budget = 1.0) ?deadline expression =
   let memo = Nodes.create 256 in
   let constants = Sample_evaluator.make 1 in
-  let cost = Greysynth_utils.Utils.size_of_expr in
+  let cost=memoized_cost_function()in
   let expression_cost = cost expression in
   let soft_stopped = ref false and smt_spent = ref 0.0
   and opaque_probe_calls = ref 0 and lowk_calls = ref 0
@@ -86,24 +97,14 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         Nodes.add probe_shell_memo node result;
         result
   in
-  let pure_bitwise root =
-    let memo = Nodes.create 32 in
-    let rec visit node =
-      match Nodes.find_opt memo node with
-      | Some result -> result
-      | None ->
-          let result =
-            match node with
-            | E.Var _ | E.Cst _ -> true
-            | E.Unary { f = E.Not; x; _ } -> visit x
-            | E.Binary { f = (E.And | E.Or | E.Xor); x; y; _ } ->
-                visit x && visit y
-            | _ -> false
-          in
-          Nodes.add memo node result;
-          result
-    in
-    visit root
+  let pure_bitwise_memo=Nodes.create 128 in
+  let rec pure_bitwise node=match Nodes.find_opt pure_bitwise_memo node with
+    |Some result->result|None->
+      let result=match node with
+        |E.Var _|E.Cst _->true
+        |E.Unary { f=E.Not;x;_ }->pure_bitwise x
+        |E.Binary { f=(E.And|E.Or|E.Xor);x;y;_ }->pure_bitwise x&&pure_bitwise y
+        |_ ->false in Nodes.add pure_bitwise_memo node result;result
   in
   let semilinear_shape root =
     let memo = Nodes.create 32 in
@@ -166,11 +167,14 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
   let rec visit node =
     match Nodes.find_opt memo node with
     | Some result -> result
+    | None when (match node with E.Var _|E.Cst _->true|_->false)->
+        Nodes.add memo node node;node
     | None ->
         ignore (should_stop ());
         let semantic_child child =
-          if minimal || should_stop () then child
-          else
+          if minimal||should_stop()||cost child<3||pure_bitwise child
+             ||(match child with E.Var _|E.Cst _|E.Binary { f=E.Mul;_ }->true|_->false)
+          then child else
             try
               match is_semantically_bitwise cost child with
               | Some candidate
@@ -404,11 +408,10 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                && Greysynth_utils.Utils.dag_size_bounded ~limit:1024 !result <= 1024
             then 6 else 4
           in
+          let used_rings=expression_cost<=512&&contains_probe_shell !result in
           let proposals =
-            if expression_cost <= 512 && contains_probe_shell !result then
-              linear_candidates_with_rings ~max_atoms cost !result
-            else
-              linear_candidates ~max_atoms cost !result
+            if used_rings then linear_candidates_with_rings ~max_atoms cost !result
+            else linear_candidates ~max_atoms cost !result
               |> List.map (fun candidate -> candidate, [], !result)
           in
           let proposals =
@@ -418,12 +421,12 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
           in
           (match List.find_opt accept_linear proposals with
           | Some (candidate, _, _) -> result := candidate
-          | None ->
+          | None when used_rings ->
               linear_candidates ~max_atoms cost !result
-              |> List.sort (fun left right -> Int.compare (cost left) (cost right))
-              |> List.find_opt (fun candidate ->
-                     accept_linear (candidate, [], !result))
-              |> Option.iter (fun candidate -> result := candidate)));
+              |> List.sort (fun left right ->Int.compare(cost left)(cost right))
+              |> List.find_opt(fun candidate->accept_linear(candidate,[],!result))
+              |> Option.iter(fun candidate->result:=candidate)
+          | None -> ()));
         (match if cost !result >= 15
            then gf2_masked_xor_candidate_with_bridges cost !result else None with
         | Some (candidate, ring_equalities, linear_mba_equalities, rewritten_source)

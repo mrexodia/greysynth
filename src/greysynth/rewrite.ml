@@ -225,8 +225,9 @@ let accepts_compositional ?(ring_equalities = []) ?(poly_equalities = [])
           Rewrite_proof.record_semilinear_mba proof ~pass left right)
         semilinear_mba_equalities;
       let certificate = Rewrite_proof.finish proof candidate in
+      let proof_timeout=if equalities=[]then min budget 0.05 else budget in
       let report =
-        Rewrite_proof.verify ~timeouts:[ timeout ]
+        Rewrite_proof.verify ~incremental:(equalities<>[]) ~timeouts:[proof_timeout]
           ~original ~candidate certificate
       in
       let open Yojson.Basic.Util in

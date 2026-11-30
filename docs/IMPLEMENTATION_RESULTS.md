@@ -4979,3 +4979,56 @@ Milestone 109, total exact rises from 546/660 to 556/660 at 64 bits and from
 OSES gains seven; core32 capabilities gains three, OSES gains six, and
 aggregate-only validation gains five. The unseen-width order-three family
 remains unresolved at 0/18. No individual validation case was inspected.
+
+## Round 113 DAG normalization architecture
+
+Round 113 replaces repeated whole-expression cost walks inside
+`dag_bottom_up_simplify` with one persistent DAG memo. The memo uses the same
+saturating unary, binary, and conditional costs as `Utils.size_of_expr`, with
+bit-for-bit parity across legacy, paper-AST, instruction, and readability cost
+models. Pure-bitwise classification is likewise memoized; semantic child
+recovery now skips leaves, constants, multiplication roots, and already-pure
+Boolean subtrees. Leaves return immediately, and the duplicate non-ring
+`linear_candidates` fallback is removed.
+
+Shannon/Davio now rejects multiplication roots, avoids additive holdout search
+when a direct candidate exists, and suppresses ring-bridge proposals whose
+source still contains nonlinear multiplication. Algebraic compositional checks
+with no direct SMT edges disable the redundant incremental retry and use a
+bounded fallback timeout. These changes eliminate the four ring-limit
+inconclusive reports on the profiled order-three case; its remaining roughly
+four-second cost is successful candidate traversal rather than failed proof
+work. `src/proof/rewrite_proof.ml` is unchanged.
+
+`test/round113_test.ml` verifies memoized cost parity across all four models and
+cached replay. `make test-fast`, focused normalization, Round-50, Round-86, and
+the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gates pass; the full
+gate required one contention-sensitive retry.
+
+Five suites ran sequentially at eight workers with proof-first replay. All
+2,250/2,250 rows establish with zero refutations, unknowns, errors, or audit
+timeouts. Validation remained aggregate-only; no individual validation case
+was inspected. Smoke retains 62/62 strict reductions, 57/58 eligible exact, and
+`0.7797x` in 21.9 seconds.
+
+| Round-113 suite/panel | Established | Exact <= reference | Quality | Wall time |
+|---|---:|---:|---:|---:|
+| core64 capabilities | 448/448 | 396/448 (88.4%) | 1.1046x | 344.6s suite |
+| core64 OSES-inspired | 190/190 | 139/190 (73.2%) | 1.4133x | — |
+| core64 regression | 22/22 | 22/22 | 1.0000x | — |
+| core32 capabilities | 448/448 | 401/448 (89.5%) | 1.0724x | 282.3s suite |
+| core32 OSES-inspired | 190/190 | 154/190 (81.1%) | 1.2635x | — |
+| core32 regression | 22/22 | 22/22 | 1.0000x | — |
+| core16 capabilities | 448/448 | 403/448 (90.0%) | 1.0527x | 270.6s suite |
+| core16 OSES-inspired | 190/190 | 152/190 (80.0%) | 1.2704x | — |
+| core16 regression | 22/22 | 22/22 | 1.0000x | — |
+| typed64 boundaries | 200/200 | 184/200 (92.0%) | 1.0606x | 122.7s suite |
+| typed64 regression | 8/8 | 8/8 | 1.0000x | — |
+
+Aggregate-only validation records are 102/124 at `1.1812x` for core64,
+110/125 at `1.1341x` for core32, 97/111 at `1.1157x` for core16, and 42/47 at
+`1.0954x` for typed64. Relative to Milestone 109, total exact rises from 546 to
+557 at core64, from 551 to 577 at core32, from 550 to 577 at core16, and from
+190 to 192 at typed64. The formerly blocked order-three family reaches 13/18
+exact at 32 bits and 15/18 at 16 bits. Core16 establishes the first 90%
+capabilities result. No individual validation case was inspected.
