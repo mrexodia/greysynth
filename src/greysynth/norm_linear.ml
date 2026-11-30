@@ -1311,6 +1311,31 @@ let high_shift_xor_candidate cost expression =
     |_ ->()
   done done;!answer
 
+let semilinear_masked_complement_sum_candidate cost expression =
+  let rec signed positive result=function
+    |E.Binary { f=E.Plus;x;y;_ }->signed positive(signed positive result x)y
+    |E.Binary { f=E.Minus;x;y;_ }->signed(not positive)(signed positive result x)y
+    |E.Unary { f=E.Minus;x;_ }->signed(not positive)result x
+    |value->(positive,value)::result in
+  let and_parts=function E.Binary { f=E.And;x;y;_ }->[x,y;y,x]|_->[]in
+  let xor_parts=function E.Binary { f=E.Xor;x;y;_ }->[x,y;y,x]|_->[]in
+  let terms=signed true[]expression in
+  let complements=terms|>List.filter_map(function
+    |true,E.Unary { f=E.Not;x=m;_ }->Some m|_->None)in
+  let answer=List.find_map(fun m->
+    let positives=terms|>List.filter_map(function
+      |true,value->and_parts value|>List.find_map(fun(mm,a)->if E.is_equal m mm then Some a else None)
+      |_ ->None)in
+    List.find_map(fun a->
+      terms|>List.find_map(function
+        |false,value->and_parts value|>List.find_map(fun(mask,payload)->match mask with
+          |E.Unary { f=E.Not;x=mm;_ }when E.is_equal m mm->
+              xor_parts payload|>List.find_map(fun(aa,b)->if E.is_equal a aa then Some b else None)
+          |_ ->None)
+        |_ ->None)
+      |>Option.map(fun b->E.unary E.Not(E.binary E.Xor a(E.binary E.Or m b))))positives)complements in
+  match answer with Some candidate when cost candidate<cost expression->Some(candidate,[expression,candidate])|_->None
+
 let arithmetic_mux_candidate cost expression =
   let rec signed positive result = function
     |E.Binary { f=E.Plus;x;y;_ }->signed positive(signed positive result x)y

@@ -4721,3 +4721,58 @@ aggregate-only validation gains two, and total exact rises from 545/660 to
 `20.706x`; crossed-radix rises from 6/18 at `10.805x` to 7/18 at `8.835x`.
 Dyadic norm carry remains 8/8 exact. No individual validation case was
 inspected.
+
+## Round 107 low-zero ideals, majority triangles, and semilinear masks
+
+Round 107 adds redundant high-mask stripping for values already known to have
+zero low bits and low-slice perturbation erasure beneath `restrict(0,k-1)`.
+The latter removes additive, XOR/OR, and multiplicative `(1 +/- E)` feedback
+terms whenever `E` lies in the corresponding high ideal. Both rules reuse
+`low_zero_mask_proof` plus a small masked endpoint obligation. They are exposed
+through a dedicated DAG-only candidate so e-graph local extraction retains its
+previous candidate set and regression behavior.
+
+The three-input carry pass now recognizes the compressed majority form
+`(P & Q) | (R & (P ^ Q))`, allowing factored `P + Q + R` expressions to collapse
+to `P ^ Q ^ R` through ring and linear-MBA edges. A semilinear masked-complement
+sum rule handles `~m + (m & a) - (~m & (a ^ b))`. Existing commuted arithmetic
+mux and Shannon/Davio holdout support remains active. All changes are
+width-polymorphic and `src/proof/rewrite_proof.ml` is unchanged.
+
+`test/round107_test.ml` covers high-mask stripping, low-slice feedback erasure,
+compressed majority carry, semilinear mask sums, widths 8/16/32/64, and
+independent replay. `make test-fast`, the focused normalization regression, and
+the complete warning-clean `DUNE_CONFIG__JOBS=1 make test` gate pass.
+
+The 15-case development gate establishes and independently replays every row
+with zero refutations, unknowns, errors, or audit timeouts. Highlights include
+`9bb55940... -> 11`, exact dyadic quotient rows at 30 and 26, majority-triangle
+rows at 33 and 39, and a feedback-inverse reduction from 822 to 294. Several
+larger crossed-radix, feedback, cyclic, and divided-difference cases remain
+above reference.
+
+Proof-first artifacts are `/tmp/r107-smoke/out.jsonl` and
+`/tmp/r107-v2-core64/out.jsonl`; score output is
+`/tmp/r107-v2-core64-score.txt`. Smoke establishes 62/62 strict reductions,
+57/58 eligible exact, and a new `0.7797x` quality record with zero refutations,
+unknowns, errors, or audit timeouts in 21.9 seconds.
+
+| Round-107 core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 400/448 (89.3%) | 448 | 1.0644x |
+| mba-oses-inspired-v2 | 190/190 | 133/190 (70.0%) | 190 | 1.4794x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Round-107 core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 432/514 (84.0%) | 514 | 1.1617x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 101/124 (81.5%) | 124 | 1.2267x |
+
+Core64 establishes 660/660 with 660 strict reductions and zero refutations,
+unknowns, errors, or audit timeouts in 338.7 seconds. Relative to Round 106,
+capabilities gains five exact hits, dev gains three, total exact rises from
+552/660 to 555/660, and aggregate-only validation retains 101/124. Threshold
+XOR-product triangles jumps from 28/39 to 34/39 exact and improves from
+`1.244x` to `1.075x`. Crossed-radix retains 7/18 and correlated divided
+difference retains 2/8. No individual validation case was inspected.

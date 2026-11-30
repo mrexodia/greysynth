@@ -944,7 +944,8 @@ let rec factored_xor_delta_candidate cost expression =
 let three_xor_delta_candidate cost expression =
   let width = E.sizeof expression in
   let and_parts = function E.Binary { f = E.And; x; y; _ } -> [x,y; y,x] | _ -> []
-  and or_parts = function E.Binary { f = E.Or; x; y; _ } -> [x,y; y,x] | _ -> [] in
+  and or_parts = function E.Binary { f = E.Or; x; y; _ } -> [x,y; y,x] | _ -> []
+  and xor_parts = function E.Binary { f = E.Xor; x; y; _ } -> [x,y; y,x] | _ -> [] in
   match expression with
   | E.Binary { f = E.Minus; x = sum; y = E.Binary { f = E.Mul; x; y; _ }; _ } ->
       let majority = if is_number (Z.of_int 2) x then Some y
@@ -961,6 +962,11 @@ let three_xor_delta_candidate cost expression =
                      || (E.is_equal y zz && E.is_equal z yy)
                   then triples := (x,y,z,None) :: !triples) (or_parts yz))
                 (and_parts first)) (and_parts second)) (or_parts majority);
+          List.iter (fun (first,second)->
+            List.iter(fun(p,q)->List.iter(fun(r,pq)->
+              List.iter(fun(pp,qq)->if E.is_equal p pp&&E.is_equal q qq then
+                triples:=(p,q,r,None)::!triples)(xor_parts pq))(and_parts second))
+              (and_parts first)) (or_parts majority);
           let rec leaves result = function
             | E.Binary { f = (E.And | E.Or); x; y; _ } ->
                 leaves (leaves result x) y

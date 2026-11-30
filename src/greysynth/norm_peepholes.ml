@@ -205,8 +205,48 @@ let rec low_zero_mask_proof ?(depth = 12) node bits =
         else Option.bind (next y) (fun ey -> finish ey (E.binary E.And x (masked y)))
     | _ -> None
 
-let low_zero_algebra_candidate cost expression =
+let low_zero_algebra_candidate_extended cost expression =
   let width = E.sizeof expression and zero = zeros (E.sizeof expression) in
+  let redundant_high_mask () = match expression with
+    |E.Binary { f=E.And;x=E.Cst mask;y=body;_ }
+    |E.Binary { f=E.And;x=body;y=E.Cst mask;_ }->
+        let value=Bitvector.value_of mask in
+        if Z.equal value Z.zero then None else
+        let bits=Z.trailing_zeros value in
+        if bits<1||bits>=width||not(Z.equal value
+          (Z.shift_left(Z.pred(Z.shift_left Z.one(width-bits)))bits))
+           ||low_zero_bits body<bits then None
+        else Option.map(fun edges->body,edges,[])(low_zero_mask_proof body bits)
+    |_ ->None in
+  let low_slice_erasure () = match expression with
+    |E.Unary { f=E.Restrict { lo=0;hi };x=body;_ } when hi+1<E.sizeof body->
+        let source_width=E.sizeof body in
+        let bits=hi+1 and restrict value=E.restrict~lo:0~hi value in
+        let erase base perturb rebuild =
+          if low_zero_bits perturb<bits then None else
+          Option.map(fun edges->
+            let masked=E.binary E.And(top_mask source_width bits)perturb in
+            let normalized=restrict(rebuild masked)in
+            restrict base,edges@[normalized,restrict base],[])
+            (low_zero_mask_proof perturb bits)in
+        let additive operation x y =
+          if low_zero_bits y>=bits then erase x y(fun masked->E.binary operation x masked)
+          else if operation<>E.Minus&&low_zero_bits x>=bits then
+            erase y x(fun masked->E.binary operation masked y)else None in
+        (match body with
+        |E.Binary { f=(E.Plus|E.Minus|E.Xor|E.Or as operation);x;y;_ }->additive operation x y
+        |E.Binary { f=E.Mul;x;y;_ }->
+            let factor other=function
+              |E.Binary { f=E.Plus;x=one;y=perturb;_ } when is_number Z.one one->
+                  erase other perturb(fun masked->E.binary E.Mul other(E.binary E.Plus one masked))
+              |E.Binary { f=E.Plus;x=perturb;y=one;_ } when is_number Z.one one->
+                  erase other perturb(fun masked->E.binary E.Mul other(E.binary E.Plus masked one))
+              |E.Binary { f=E.Minus;x=one;y=perturb;_ } when is_number Z.one one->
+                  erase other perturb(fun masked->E.binary E.Mul other(E.binary E.Minus one masked))
+              |_ ->None in
+            (match factor x y with Some _ as result->result|None->factor y x)
+        |_ ->None)
+    |_ ->None in
   let truncated_product left right swapped =
     let prove base split extension =
       if extension < 1 || low_zero_bits right < extension then None
@@ -545,7 +585,9 @@ let low_zero_algebra_candidate cost expression =
     | _ -> None
   in
   if cost expression > 16_384 then None
-  else match expression with
+  else match redundant_high_mask () with Some _ as result->result|None->
+  match low_slice_erasure () with Some _ as result->result|None->
+  match expression with
     | E.Binary { f = E.Mul; x; y; _ } ->
         (match truncated_product x y false with
         | Some _ as result -> result
@@ -553,6 +595,15 @@ let low_zero_algebra_candidate cost expression =
             | Some _ as result -> result | None -> nilpotent x y))
     | E.Binary { f = E.Minus; _ } -> bilinear ()
     | _ -> None
+
+let low_zero_ideal_candidate cost expression = match expression with
+  |E.Binary { f=E.And;_ }|E.Unary { f=E.Restrict { lo=0;_ };_ }->
+      low_zero_algebra_candidate_extended cost expression
+  |_ ->None
+
+let low_zero_algebra_candidate cost expression = match expression with
+  |E.Binary { f=E.And;_ }|E.Unary { f=E.Restrict { lo=0;_ };_ }->None
+  |_ ->low_zero_algebra_candidate_extended cost expression
 
 let rec peepholes evaluate expression =
   let width = E.sizeof expression in

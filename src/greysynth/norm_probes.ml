@@ -93,6 +93,12 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
   Option.iter (fun candidate ->
       candidates := direct "high-shift-xor" candidate :: !candidates)
     (high_shift_xor_candidate cost expression);
+  Option.iter (fun (candidate, semilinear_mba_equalities) ->
+      candidates :=
+        { expr=candidate; pass="semilinear-mask-sum"; equalities=[]; ring_equalities=[];
+          poly_equalities=[]; linear_mba_equalities=[]; semilinear_mba_equalities;
+          allow_equal_cost=false } :: !candidates)
+    (semilinear_masked_complement_sum_candidate cost expression);
   Option.iter (fun (candidate, linear_mba_equalities) ->
       candidates :=
         { expr=candidate; pass="arithmetic-mux"; equalities=[]; ring_equalities=[];

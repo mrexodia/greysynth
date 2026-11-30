@@ -209,6 +209,11 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         |Some candidate when try_smt(fun()->Rewrite.accepts ~timeout:0.15
              ~pass:"dag-high-shift-xor" !result candidate)->result:=candidate
         |_ ->());
+        (match semilinear_masked_complement_sum_candidate cost !result with
+        |Some(candidate,semilinear_mba_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-semilinear-mask-sum"
+                 ~equalities:[] ~semilinear_mba_equalities !result candidate->result:=candidate
+        |_ ->());
         (match arithmetic_mux_candidate cost !result with
         | Some (candidate, linear_mba_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-arithmetic-mux"
@@ -598,6 +603,11 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  ~equalities:[] ~linear_mba_equalities:[ !result, candidate ]
                  !result candidate -> result := candidate
         | _ -> ());
+        (match low_zero_ideal_candidate cost !result with
+        |Some(candidate,equalities,ring_equalities)
+          when Rewrite.accepts_compositional ~timeout:0.5 ~pass:"dag-low-zero-ideal"
+                 ~equalities ~ring_equalities !result candidate->result:=candidate
+        |_ ->());
         (match !result with
         | E.Binary { f = operation; _ }
           when (operation = E.Mul && cost !result <= 2048)
