@@ -529,6 +529,13 @@ let run_preprocessing gt input =
     in visit 0 expression
   in
   if not !g_has_timedout then best:=early_low_zero !best;
+  if not !g_has_timedout && size_of_expr !best>=512 then
+    (match Normalization.opaque_ring_polynomial_candidate size_of_expr !best with
+    |Some(candidate,linear_mba_equalities,ring_equalities)
+      when Rewrite.accepts_compositional ~pass:"early-opaque-ring-polynomial"
+             ~equalities:[] ~linear_mba_equalities ~ring_equalities
+             !best candidate->best:=candidate
+    |_ ->());
   if !c_oes && size_of_expr !best > 100_000
      && List.length (Sample_evaluator.variables_of_expr !best) <= 2
      && dag_size_bounded ~limit:2048 !best <= 2048
@@ -1020,13 +1027,34 @@ let run_passes gt obf =
             | Sexpr.Expr.Ite { c; t; e; _ } -> Sexpr.Expr.ite (visit c) (visit t) (visit e)
             | value -> value
           in
-          let result = match Normalization.ideal_complement_factor_candidate size_of_expr rebuilt with
+          let result =
+            if size_of_expr rebuilt<512 then rebuilt else
+            match Normalization.opaque_ring_polynomial_candidate size_of_expr rebuilt with
+            |Some(candidate,linear_mba_equalities,ring_equalities)
+              when Rewrite.accepts_compositional ~pass:"final-opaque-ring-polynomial"
+                     ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                     rebuilt candidate->candidate
+            |_ ->rebuilt
+          in
+          let result = match Normalization.high_shift_xor_candidate size_of_expr result with
+            |Some candidate when Rewrite.accepts ~timeout:0.15
+                 ~pass:"final-high-shift-xor" result candidate->candidate
+            |_ ->result
+          in
+          let result = match Normalization.ideal_complement_factor_candidate size_of_expr result with
             | Some (candidate, linear_mba_equalities, semilinear_mba_equalities,
                     ring_equalities)
               when Rewrite.accepts_compositional ~pass:"final-ideal-complement-factor"
                      ~equalities:[] ~linear_mba_equalities ~semilinear_mba_equalities
-                     ~ring_equalities rebuilt candidate -> candidate
-            | _ -> rebuilt
+                     ~ring_equalities result candidate -> candidate
+            | _ -> result
+          in
+          let result = match Normalization.conjugate_nilpotent_product_candidate size_of_expr result with
+            | Some candidate
+              when Rewrite.accepts_compositional ~pass:"final-conjugate-nilpotent"
+                     ~equalities:[] ~ring_equalities:[result,candidate]
+                     result candidate->candidate
+            | _->result
           in
           let result = match Normalization.common_factor_ring_cancel_candidate size_of_expr result with
             | Some candidate

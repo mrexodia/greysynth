@@ -90,6 +90,9 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
   if Option.is_none bitsliced_fast then (
   List.iter (fun candidate -> candidates := direct "peephole" candidate :: !candidates)
     (peepholes constants.eval expression);
+  Option.iter (fun candidate ->
+      candidates := direct "high-shift-xor" candidate :: !candidates)
+    (high_shift_xor_candidate cost expression);
   Option.iter (fun (candidate, linear_mba_equalities) ->
       candidates :=
         { expr=candidate; pass="arithmetic-mux"; equalities=[]; ring_equalities=[];
@@ -173,6 +176,12 @@ let local_candidates ~cost ~(constants : Sample_evaluator.t)
           semilinear_mba_equalities = []; allow_equal_cost = false }
         :: !candidates)
     (complement_product_candidate cost expression);
+  Option.iter (fun candidate ->
+      candidates := direct "carmichael-parity-power" candidate :: !candidates)
+    (carmichael_parity_power_candidate cost expression);
+  Option.iter (fun candidate ->
+      candidates := ring "conjugate-nilpotent" candidate :: !candidates)
+    (conjugate_nilpotent_product_candidate cost expression);
   Option.iter (fun candidate ->
       candidates := ring "common-factor-ring-cancel" candidate :: !candidates)
     (common_factor_ring_cancel_candidate cost expression);

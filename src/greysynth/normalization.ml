@@ -205,6 +205,10 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         let result = ref rebuilt in
         if not !soft_stopped then
         (try
+        (match high_shift_xor_candidate cost !result with
+        |Some candidate when try_smt(fun()->Rewrite.accepts ~timeout:0.15
+             ~pass:"dag-high-shift-xor" !result candidate)->result:=candidate
+        |_ ->());
         (match arithmetic_mux_candidate cost !result with
         | Some (candidate, linear_mba_equalities)
           when Rewrite.accepts_compositional ~pass:"dag-arithmetic-mux"
@@ -334,6 +338,17 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                         ~equalities ~ring_equalities ~linear_mba_equalities
                         ~semilinear_mba_equalities !result candidate) ->
             result := candidate
+        | _ -> ());
+        (match carmichael_parity_power_candidate cost !result with
+        | Some candidate
+          when try_smt(fun()->Rewrite.accepts ~timeout:0.15
+                 ~pass:"dag-carmichael-parity-power" !result candidate)->result:=candidate
+        | _ -> ());
+        (match conjugate_nilpotent_product_candidate cost !result with
+        | Some candidate
+          when Rewrite.accepts_compositional ~pass:"dag-conjugate-nilpotent"
+                 ~equalities:[] ~ring_equalities:[!result,candidate]
+                 !result candidate->result:=candidate
         | _ -> ());
         (match common_factor_ring_cancel_candidate cost !result with
         | Some candidate

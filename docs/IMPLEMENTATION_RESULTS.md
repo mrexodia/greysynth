@@ -4612,3 +4612,57 @@ strictly reduced transformed rows. It records 67/112 transformed exact at
 `1.5469x`, compared with 68/112 at `1.5251x` in Milestone 102. These small
 parallel-run variations do not affect proof status: every row is independently
 established.
+
+## Round 105 divided differences and conjugate powers
+
+Round 105 extends compound-borrow matching with arithmetic-complement bridges,
+adds a guarded repeated-subtree opaque ring normalizer, and canonicalizes shared
+bitwise atoms before polynomial cancellation. The opaque pass is restricted to
+nonlinear multiplication and large roots so linear masked sums continue through
+the mask-bucket and linear-MBA pipelines.
+
+The 2-adic engine now decomposes additive factors into canonical base and ideal
+parts, pairs conjugate square-zero factors, and reduces narrow 4--8-bit
+Carmichael powers to bit parity. General common-factor ring cancellation also
+factors distributive sums inside larger differences. A high-shift XOR cleanup
+combines overlapping shifts whose carry can only leave the word; this sets a
+new regression-smoke record. All candidates remain proof-gated and independently
+replayable; `src/proof/rewrite_proof.ml` is unchanged.
+
+`test/round105_test.ml` covers complement-of-difference compound borrow,
+repeated-subtree polynomial cancellation, conjugate nilpotents, Carmichael
+powers at widths 4/5/6, a width-3 negative case, and independent replay.
+`make test-fast` and the complete warning-clean `DUNE_CONFIG__JOBS=1 make test`
+gates pass; contention-sensitive solver checks required the usual clean retry.
+
+Focused development checks establish and replay 8/8 rows with zero
+refutations, unknowns, errors, or audit timeouts. Both dyadic-norm-carry targets
+beat their references at costs 23 and 25. Two correlated divided-difference
+variants reach 26, and distributive factoring reaches 22 in a focused run;
+three larger complement/canonicalization variants remain unresolved.
+
+Proof-first artifacts are `/tmp/r105-smoke/out.jsonl` and
+`/tmp/r105-v2-core64/out.jsonl`; score output is
+`/tmp/r105-v2-core64-score.txt`. Smoke establishes 62/62 strict reductions,
+57/58 eligible exact, and a new `0.7824x` quality record with zero refutations,
+unknowns, errors, or audit timeouts in 21.6 seconds.
+
+| Round-105 core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 391/448 (87.3%) | 448 | 1.0992x |
+| mba-oses-inspired-v2 | 190/190 | 132/190 (69.5%) | 190 | 1.5750x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Round-105 core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 424/514 (82.5%) | 514 | 1.2183x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 99/124 (79.8%) | 124 | 1.2452x |
+
+Core64 establishes 660/660 with 660 strict reductions and zero refutations,
+unknowns, errors, or audit timeouts in 347.1 seconds. Relative to Round 104,
+capabilities gains seven exact hits, dev gains three, total exact rises from
+542/660 to 545/660, and aggregate-only validation retains 99/124 while quality
+improves from `1.3605x` to `1.2452x`. Dyadic norm carry reaches 8/8 exact at
+`0.786x`; correlated divided difference gains its first exact hit and improves
+from `109.558x` to `48.692x`. No individual validation case was inspected.

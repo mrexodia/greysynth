@@ -1289,6 +1289,28 @@ let linear_candidates ?opaque_atoms ?max_atoms ?semantic_bitwise cost expression
     ~ring_bridges:false ~bitwise_stops:false cost expression
   |> List.map (fun (candidate, _, _) -> candidate)
 
+let high_shift_xor_candidate cost expression =
+  let width=E.sizeof expression in
+  let shifted=function
+    |E.Binary { f=E.Lsl;x;y=E.Cst amount;_ }->Some(x,bounded_count width amount)
+    |_ ->None in
+  let rec flatten=function
+    |E.Binary { f=E.Xor;x;y;_ }->flatten x@flatten y|value->[value]in
+  let leaves=flatten expression|>Array.of_list and answer=ref None in
+  for i=0 to Array.length leaves-1 do for j=i+1 to Array.length leaves-1 do
+    if Option.is_none !answer then match shifted leaves.(i),shifted leaves.(j)with
+    |Some(base,left),Some(other,right)
+      when E.is_equal base other&&left<>right&&max left right+1>=width->
+        let coefficient=Z.add(Z.shift_left Z.one left)(Z.shift_left Z.one right)in
+        let combined=E.binary E.Mul(constant width coefficient)base in
+        let remaining=Array.to_list leaves|>List.mapi(fun index value->index,value)
+          |>List.filter_map(fun(index,value)->if index=i||index=j then None else Some value)in
+        let candidate=match combined::remaining with
+          |[value]->value|values->build_balanced E.Xor values in
+        if cost candidate<cost expression then answer:=Some candidate
+    |_ ->()
+  done done;!answer
+
 let arithmetic_mux_candidate cost expression =
   let rec signed positive result = function
     |E.Binary { f=E.Plus;x;y;_ }->signed positive(signed positive result x)y
