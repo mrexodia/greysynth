@@ -528,14 +528,56 @@ let run_preprocessing gt input =
       |None->node
     in visit 0 expression
   in
-  if not !g_has_timedout then best:=early_low_zero !best;
-  if not !g_has_timedout && size_of_expr !best>=512 then
-    (match Normalization.opaque_ring_polynomial_candidate size_of_expr !best with
-    |Some(candidate,linear_mba_equalities,ring_equalities)
-      when Rewrite.accepts_compositional ~pass:"early-opaque-ring-polynomial"
-             ~equalities:[] ~linear_mba_equalities ~ring_equalities
-             !best candidate->best:=candidate
-    |_ ->());
+  let early_borrow_and_poly expression =
+    let rec has_borrow_term=function
+      |Sexpr.Expr.Binary { f=(Sexpr.Expr.Plus|Sexpr.Expr.Minus);x;y;_ }->
+          has_borrow_term x||has_borrow_term y
+      |Sexpr.Expr.Unary { f=Sexpr.Expr.Minus;x;_ }->has_borrow_term x
+      |Sexpr.Expr.Binary { f=Sexpr.Expr.Mul;x;y;_ }->
+          let scaled coefficient body=match coefficient,body with
+            |Sexpr.Expr.Cst value,Sexpr.Expr.Binary { f=Sexpr.Expr.And;_ }->
+                Z.equal(Bitvector.value_of value)(Z.of_int 2)
+                ||Z.equal(Bitvector.value_of value)
+                    (Z.sub(Z.shift_left Z.one(Sexpr.Expr.sizeof body))(Z.of_int 2))
+            |_ ->false in scaled x y||scaled y x
+      |_ ->false in
+    let rec visit depth node =
+      if size_of_expr node<256 then node else
+      let current=ref node and borrow_changed=ref false in
+      (match node with
+      |Sexpr.Expr.Binary { f=(Sexpr.Expr.Plus|Sexpr.Expr.Minus);_ }
+        when has_borrow_term node->
+       (match Normalization.compound_borrow_candidate size_of_expr !current with
+      |Some(candidate,ring_equalities,linear_mba_equalities)
+        when Rewrite.accepts_compositional ~pass:"early-compound-borrow"
+               ~equalities:[] ~ring_equalities ~linear_mba_equalities
+               !current candidate->current:=candidate;borrow_changed:=true
+       |_ ->())
+      |_ ->());
+      if !borrow_changed&&size_of_expr !current>=512 then
+        (match Normalization.deep_opaque_ring_polynomial_candidate size_of_expr !current with
+        |Some(candidate,linear_mba_equalities,ring_equalities)
+          when Rewrite.accepts_compositional ~pass:"early-opaque-ring-polynomial"
+                 ~equalities:[] ~linear_mba_equalities ~ring_equalities
+                 !current candidate->current:=candidate
+        |_ ->());
+      if not(Sexpr.Expr.is_equal !current node)||depth>=1 then !current else
+      match node with
+      |Sexpr.Expr.Binary { f=Sexpr.Expr.Xor as f;x;y;_ }->
+          Sexpr.Expr.binary f(visit(depth+1)x)(visit(depth+1)y)
+      |_ ->node
+    in visit 0 expression
+  in
+  if not !g_has_timedout then (
+    best:=early_low_zero !best;
+    best:=early_borrow_and_poly !best;
+    if size_of_expr !best>=512 then
+      match Normalization.deep_opaque_ring_polynomial_candidate size_of_expr !best with
+      |Some(candidate,linear_mba_equalities,ring_equalities)
+        when Rewrite.accepts_compositional ~pass:"early-root-opaque-ring-polynomial"
+               ~equalities:[] ~linear_mba_equalities ~ring_equalities
+               !best candidate->best:=candidate
+      |_ ->());
   if !c_oes && size_of_expr !best > 100_000
      && List.length (Sample_evaluator.variables_of_expr !best) <= 2
      && dag_size_bounded ~limit:2048 !best <= 2048
@@ -1029,7 +1071,7 @@ let run_passes gt obf =
           in
           let result =
             if size_of_expr rebuilt<512 then rebuilt else
-            match Normalization.opaque_ring_polynomial_candidate size_of_expr rebuilt with
+            match Normalization.deep_opaque_ring_polynomial_candidate size_of_expr rebuilt with
             |Some(candidate,linear_mba_equalities,ring_equalities)
               when Rewrite.accepts_compositional ~pass:"final-opaque-ring-polynomial"
                      ~equalities:[] ~linear_mba_equalities ~ring_equalities

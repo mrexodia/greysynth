@@ -610,6 +610,48 @@ let opaque_ring_polynomial_candidate cost expression =
       Some(candidate,List.rev !bridges,[substituted,candidate])
   |_ ->ring_not_bridge_candidate cost expression
 
+let deep_opaque_ring_polynomial_candidate cost expression =
+  let rec has_nonlinear_mul=function
+    |E.Binary { f=E.Mul;x;y;_ }->
+        (Option.is_none(constant_value x)&&Option.is_none(constant_value y))
+        ||has_nonlinear_mul x||has_nonlinear_mul y
+    |E.Unary { x;_ }->has_nonlinear_mul x
+    |E.Binary { x;y;_ }->has_nonlinear_mul x||has_nonlinear_mul y
+    |E.Ite { c;t;e;_ }->has_nonlinear_mul c||has_nonlinear_mul t||has_nonlinear_mul e
+    |_ ->false in
+  if cost expression<16||cost expression>16384||not(has_nonlinear_mul expression)
+  then None else
+  let memo=Nodes.create 128 and bridges=ref[]in
+  let rec rewrite node=match Nodes.find_opt memo node with Some value->value|None->
+    let value=match node with
+      |E.Unary { f=E.Minus;x;_ }->E.unary E.Minus(rewrite x)
+      |E.Binary { f=(E.Plus|E.Minus|E.Mul as f);x;y;_ }->E.binary f(rewrite x)(rewrite y)
+      |(E.Unary { f=E.Not;x;_ }as original)->
+          let ring=match x with
+            |E.Unary { f=E.Minus;_ }|E.Binary { f=(E.Plus|E.Minus|E.Mul);_ }->true|_->false in
+          let canonical=if ring then
+              E.binary E.Minus(E.unary E.Minus(rewrite x))(constant(E.sizeof x)Z.one)
+            else E.unary E.Not(rewrite x)in
+          if not(E.is_equal original canonical)then bridges:=(original,canonical)::!bridges;
+          canonical
+      |(E.Binary { f=(E.And|E.Or|E.Xor as operation);x;y;_ }as original)->
+          let x=rewrite x and y=rewrite y in
+          let canonical=match operation,x,y with
+            |E.Xor,E.Unary { f=E.Not;x=a;_ },b
+            |E.Xor,b,E.Unary { f=E.Not;x=a;_ }->
+                let left,right=if E.compare a b<=0 then a,b else b,a in
+                E.unary E.Not(E.binary E.Xor left right)
+            |_ ->if E.compare y x<0 then E.binary operation y x else E.binary operation x y in
+          if not(E.is_equal original canonical)then bridges:=(original,canonical)::!bridges;
+          canonical
+      |_ ->node in Nodes.add memo node value;value in
+  let substituted=rewrite expression in
+  match ring_polynomial_candidate ~max_operations:200_000 ~max_monomials:4096
+      ~max_degree:16 cost substituted with
+  |Some candidate when cost candidate<cost expression->
+      Some(candidate,List.rev !bridges,[substituted,candidate])
+  |_ ->opaque_ring_polynomial_candidate cost expression
+
 let complementary_slice_refine_candidate cost expression =
   Option.bind (complementary_slice_candidate cost expression)
     (fun (substituted, equalities, _) ->

@@ -4666,3 +4666,58 @@ capabilities gains seven exact hits, dev gains three, total exact rises from
 improves from `1.3605x` to `1.2452x`. Dyadic norm carry reaches 8/8 exact at
 `0.786x`; correlated divided difference gains its first exact hit and improves
 from `109.558x` to `48.692x`. No individual validation case was inspected.
+
+## Round 106 top-down borrow, polynomial, and low-zero fast paths
+
+Round 106 adds a bounded entry fast path for large compound-borrow structures.
+It descends one XOR layer, invokes compound-borrow only on additive nodes with
+an actual scaled-AND signature, and runs a deep repeated-subtree polynomial
+normalizer only after a borrow rewrite or on a guarded nonlinear root. The deep
+normalizer recursively AC-canonicalizes Boolean atoms, unifies complemented XOR
+forms, and expands NOT over ring expressions. It is separate from the ordinary
+opaque normalizer so e-graph extraction and small masked sums retain their
+Round-105 behavior.
+
+The entry low-zero pass remains narrowly bounded to avoid the exponential and
+portfolio-starvation regressions found during profiling. Round 106 also adds a
+small high-shift XOR fold for overlapping top-of-word shifts and preserves the
+existing commuted arithmetic-mux, additive-tail holdout, and high-mask
+canonicalization engines. `src/proof/rewrite_proof.ml` is unchanged.
+
+`test/round106_test.ml` covers commuted arithmetic muxes and
+complement-of-difference borrow proofs at widths 16/32/64 with independent
+replay. `make test-fast` and the complete warning-clean
+`DUNE_CONFIG__JOBS=1 make test` gate pass; the full gate required one clean
+retry for a contention-sensitive Tigress threshold.
+
+The ten-case development gate establishes and independently replays every row
+with zero refutations, unknowns, errors, or audit timeouts. `95974251...`
+reaches 26 and `9bb55940...` reaches 11; `9806e1b1...` falls to 55, while the
+larger divided-difference cases fall substantially but remain above reference.
+
+Proof-first artifacts are `/tmp/r106-smoke/out.jsonl` and
+`/tmp/r106-v2-core64/out.jsonl`; score output is
+`/tmp/r106-v2-core64-score.txt`. Smoke establishes 62/62 strict reductions,
+57/58 eligible exact, and retains the `0.7824x` record with zero refutations,
+unknowns, errors, or audit timeouts in 21.7 seconds.
+
+| Round-106 core panel | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| mba-core-capabilities-v2 | 448/448 | 395/448 (88.2%) | 448 | 1.0748x |
+| mba-oses-inspired-v2 | 190/190 | 135/190 (71.1%) | 190 | 1.4709x |
+| mba-regression-v2 | 22/22 | 22/22 | 22 | 1.0000x |
+
+| Round-106 core split | Established | Exact <= reference | Strict | Quality |
+|---|---:|---:|---:|---:|
+| dev | 514/514 | 429/514 (83.5%) | 514 | 1.1697x |
+| regression | 22/22 | 22/22 | 22 | 1.0000x |
+| val | 124/124 | 101/124 (81.5%) | 124 | 1.2242x |
+
+Core64 establishes 660/660 with 660 strict reductions and zero refutations,
+unknowns, errors, or audit timeouts in 341.8 seconds. Relative to Round 105,
+capabilities gains four exact hits, OSES gains three, dev gains five,
+aggregate-only validation gains two, and total exact rises from 545/660 to
+552/660. Correlated divided difference rises from 1/8 at `48.692x` to 2/8 at
+`20.706x`; crossed-radix rises from 6/18 at `10.805x` to 7/18 at `8.835x`.
+Dyadic norm carry remains 8/8 exact. No individual validation case was
+inspected.
