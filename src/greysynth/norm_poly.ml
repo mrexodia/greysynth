@@ -1040,25 +1040,31 @@ let reduce_modular_polynomial ?(min_degree = 8) ?(allow_atoms = false)
     in
     try
       let power = parse expression in
-      let observed_degree =
+      let observed_degree, max_exp =
         ModularPolynomial.fold
-          (fun monomial _ maximum -> max maximum (total_degree monomial))
-          power 0
+          (fun monomial _ (max_deg, max_e) ->
+            let e = List.fold_left (fun acc (_, exp) -> max acc exp) 0 monomial in
+            (max max_deg (total_degree monomial), max max_e e))
+          power (0, 0)
       in
       let opaque_allowed =
         allow_atoms || not !has_non_variable_atom
         || (cost expression > 2000
             && List.length (Sample_evaluator.variables_of_expr expression) <= 2)
       in
-      if observed_degree < min_degree || not opaque_allowed then None
+      if not opaque_allowed then None
       else if ModularPolynomial.is_empty power then
-        Some (zeros width, [], [ expression, zeros width ])
+        if observed_degree >= min_degree || cost expression >= 5 then
+          Some (zeros width, [], [ expression, zeros width ])
+        else None
+      else if observed_degree < min_degree && max_exp < 2 then None
       else
-        let stirling2 = Array.make_matrix (max_degree + 1) (max_degree + 1) Z.zero in
-        let stirling1 = Array.make_matrix (max_degree + 1) (max_degree + 1) Z.zero in
+        let stirling_size = max_exp + 1 in
+        let stirling2 = Array.make_matrix stirling_size stirling_size Z.zero in
+        let stirling1 = Array.make_matrix stirling_size stirling_size Z.zero in
         stirling2.(0).(0) <- Z.one;
         stirling1.(0).(0) <- Z.one;
-        for n = 1 to max_degree do
+        for n = 1 to max_exp do
           for k = 1 to n do
             stirling2.(n).(k) <- normalize
                 (Z.add stirling2.(n - 1).(k - 1)
@@ -1088,6 +1094,7 @@ let reduce_modular_polynomial ?(min_degree = 8) ?(allow_atoms = false)
             polynomial ModularPolynomial.empty
         in
         let falling = expand_basis stirling2 power in
+        let reduced_any = ref false in
         let reduced_falling =
           ModularPolynomial.fold
             (fun monomial coefficient result ->
@@ -1104,9 +1111,13 @@ let reduce_modular_polynomial ?(min_degree = 8) ?(allow_atoms = false)
                   if Z.gt unsigned (Z.shift_right basis_modulus 1)
                   then Z.sub unsigned basis_modulus else unsigned
               in
+              if not (Z.equal (normalize reduced) coefficient) then
+                reduced_any := true;
               add_term monomial reduced result)
             falling ModularPolynomial.empty
         in
+        if observed_degree < min_degree && not !reduced_any then None
+        else
         let reduced_power = expand_basis stirling1 reduced_falling in
         let rec power_expression atom exponent =
           if exponent = 1 then atom

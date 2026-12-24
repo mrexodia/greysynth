@@ -2218,6 +2218,342 @@ let ring_rectangle_factor_candidate cost expression =
   !answers |> List.sort (fun a b -> Int.compare (cost a) (cost b))
   |> List.find_opt (fun _ -> true)
 
+let ring_bilinear_factor_candidate cost expression =
+  let c_expr = cost expression in
+  if c_expr < 9 || c_expr > 96 then None
+  else
+    match expression with
+    | E.Binary { f = (E.Plus | E.Minus); _ } | E.Unary { f = E.Minus; _ } ->
+        let width = E.sizeof expression in
+        let modulus = Z.shift_left Z.one width in
+        let mask = Z.pred modulus in
+        let normalize v = Z.logand v mask in
+        let atoms = ref [] in
+        let atom_index node =
+          let rec find i = function
+            | [] ->
+                if i >= 2 then raise Too_complex;
+                atoms := !atoms @ [ node ];
+                i
+            | head :: tail -> if E.is_equal head node then i else find (i + 1) tail
+          in
+          find 0 !atoms
+        in
+        let add4 (a0, a1, a2, a3) (b0, b1, b2, b3) =
+          (normalize (Z.add a0 b0), normalize (Z.add a1 b1),
+           normalize (Z.add a2 b2), normalize (Z.add a3 b3))
+        in
+        let sub4 (a0, a1, a2, a3) (b0, b1, b2, b3) =
+          (normalize (Z.sub a0 b0), normalize (Z.sub a1 b1),
+           normalize (Z.sub a2 b2), normalize (Z.sub a3 b3))
+        in
+        let neg4 (a0, a1, a2, a3) =
+          (normalize (Z.neg a0), normalize (Z.neg a1),
+           normalize (Z.neg a2), normalize (Z.neg a3))
+        in
+        let mul4 (a0, a1, a2, a3) (b0, b1, b2, b3) =
+          let zero = Z.zero in
+          (* Reject any quadratic/cubic terms a^2, b^2, a^2*b, a*b^2 *)
+          if (not (Z.equal a1 zero) && (not (Z.equal b1 zero) || not (Z.equal b3 zero)))
+             || (not (Z.equal a2 zero) && (not (Z.equal b2 zero) || not (Z.equal b3 zero)))
+             || (not (Z.equal a3 zero) && (not (Z.equal b1 zero) || not (Z.equal b2 zero) || not (Z.equal b3 zero)))
+          then raise Too_complex;
+          let c00 = normalize (Z.mul a0 b0) in
+          let c10 = normalize (Z.add (Z.mul a0 b1) (Z.mul a1 b0)) in
+          let c01 = normalize (Z.add (Z.mul a0 b2) (Z.mul a2 b0)) in
+          let c11 =
+            normalize
+              (Z.add (Z.add (Z.mul a0 b3) (Z.mul a3 b0))
+                 (Z.add (Z.mul a1 b2) (Z.mul a2 b1)))
+          in
+          (c00, c10, c01, c11)
+        in
+        let steps = ref 0 in
+        let rec parse node =
+          incr steps;
+          if !steps > 256 || E.sizeof node <> width then raise Too_complex;
+          match node with
+          | E.Cst v -> (normalize (Bitvector.value_of v), Z.zero, Z.zero, Z.zero)
+          | E.Unary { f = E.Minus; x; _ } -> neg4 (parse x)
+          | E.Binary { f = E.Plus; x; y; _ } -> add4 (parse x) (parse y)
+          | E.Binary { f = E.Minus; x; y; _ } -> sub4 (parse x) (parse y)
+          | E.Binary { f = E.Mul; x; y; _ } -> mul4 (parse x) (parse y)
+          | other ->
+              if atom_index other = 0 then (Z.zero, Z.one, Z.zero, Z.zero)
+              else (Z.zero, Z.zero, Z.one, Z.zero)
+        in
+        (try
+           let c00, c10, c01, c11 = parse expression in
+           match !atoms with
+           | [ a; b ]
+             when not (Z.equal c11 Z.zero) && Z.testbit c11 0
+                  && not (Z.equal c10 Z.zero) && not (Z.equal c01 Z.zero)
+                  && Z.equal (normalize (Z.mul c00 c11)) (normalize (Z.mul c10 c01)) ->
+               let inv = Z.invert c11 modulus in
+               let p = normalize (Z.mul c01 inv) in
+               let q = normalize (Z.mul c10 inv) in
+               let scale coeff atom =
+                 let coeff = normalize coeff in
+                 if Z.equal coeff Z.one then atom
+                 else if Z.equal coeff mask then E.unary E.Minus atom
+                 else E.binary E.Mul (constant width coeff) atom
+               in
+               let affine coeff atom offset =
+                 let offset = normalize offset in
+                 let lhs = scale coeff atom in
+                 if Z.equal offset Z.zero then lhs
+                 else
+                   let neg_off = normalize (Z.neg offset) in
+                   if Z.lt neg_off offset then
+                     E.binary E.Minus lhs (constant width neg_off)
+                   else
+                     E.binary E.Plus lhs (constant width offset)
+               in
+               let candidates =
+                 if Z.equal c11 Z.one then
+                   [ E.binary E.Mul (affine Z.one a p) (affine Z.one b q) ]
+                 else if Z.equal c11 mask then
+                   [ E.unary E.Minus (E.binary E.Mul (affine Z.one a p) (affine Z.one b q)) ]
+                 else
+                   [
+                     E.binary E.Mul (affine c11 a c01) (affine Z.one b q);
+                     E.binary E.Mul (affine Z.one a p) (affine c11 b c10);
+                   ]
+               in
+               candidates
+               |> List.filter (fun cand -> cost cand < c_expr)
+               |> List.sort (fun l r -> Int.compare (cost l) (cost r))
+               |> List.find_opt (fun _ -> true)
+           | _ -> None
+         with Too_complex -> None)
+    | _ -> None
+
+let ring_bridged_bitwise_linear_candidate cost expression =
+  let c_expr = cost expression in
+  if c_expr < 5 || c_expr > 4096 then None
+  else
+    match expression with
+    | E.Binary { f = (E.And | E.Or | E.Xor | E.Plus | E.Minus); _ }
+    | E.Unary { f = E.Minus; _ } ->
+        let width = E.sizeof expression in
+        let is_ring_expr = function
+          | E.Binary { f = (E.Plus | E.Minus | E.Mul); _ }
+          | E.Unary { f = E.Minus; _ } -> true
+          | _ -> false
+        in
+        let saw_bitwise = ref false in
+        let has_ring_atom = ref false in
+        let atoms = Nodes.create 16 in
+        let const_atoms = Nodes.create 8 in
+        let visited = ref 0 in
+        let rec collect in_bitwise node =
+          incr visited;
+          if !visited > 128 || Nodes.length atoms > 12 then raise Too_complex;
+          match node with
+          | E.Binary { f = (E.And | E.Or | E.Xor); x; y; _ } ->
+              saw_bitwise := true;
+              collect true x;
+              collect true y
+          | E.Unary { f = E.Not; x; _ } ->
+              saw_bitwise := true;
+              collect true x
+          | E.Binary { f = (E.Plus | E.Minus); x; y; _ } when not in_bitwise ->
+              collect false x;
+              collect false y
+          | E.Unary { f = E.Minus; x; _ } when not in_bitwise ->
+              collect false x
+          | E.Binary { f = E.Mul; x; y; _ }
+            when (not in_bitwise) && Option.is_some (constant_value x) ->
+              collect false y
+          | E.Binary { f = E.Mul; x; y; _ }
+            when (not in_bitwise) && Option.is_some (constant_value y) ->
+              collect false x
+          | E.Cst _ when E.sizeof node = width ->
+              if Nodes.length const_atoms < 8 then Nodes.replace const_atoms node ()
+          | atom when E.sizeof atom = width ->
+              if is_ring_expr atom && cost atom >= 3 then has_ring_atom := true;
+              Nodes.replace atoms atom ()
+          | _ -> ()
+        in
+        (try
+           collect false expression;
+           if (not !saw_bitwise) || (not !has_ring_atom) || Nodes.length atoms < 2 then None
+           else
+             let atom_list =
+               Nodes.fold (fun a () acc -> a :: acc) atoms []
+               |> List.sort (fun a b ->
+                      let d = Int.compare (cost a) (cost b) in
+                      if d <> 0 then d else E.compare a b)
+             in
+             let ev = !Config.evaluator in
+             let reps = ref [] in
+             let subst = Nodes.create 16 in
+             let ring_eqs = ref [] in
+             let linear_eqs = ref [] in
+             let expand_ring_nots root =
+               let memo = Nodes.create 16 in
+               let rec go node =
+                 match Nodes.find_opt memo node with
+                 | Some cached -> cached
+                 | None ->
+                     let res =
+                       match node with
+                       | E.Unary { f = E.Not; x; _ } ->
+                           let x' = go x in
+                           let not_x' = E.unary E.Not x' in
+                           let neg_m1 =
+                             E.binary E.Minus (E.unary E.Minus x')
+                               (constant (E.sizeof x') Z.one)
+                           in
+                           linear_eqs := (not_x', neg_m1) :: !linear_eqs;
+                           neg_m1
+                       | E.Unary { f = E.Minus; x; _ } ->
+                           E.unary E.Minus (go x)
+                       | E.Binary { f = (E.Plus | E.Minus | E.Mul) as f; x; y; _ } ->
+                           E.binary f (go x) (go y)
+                       | other -> other
+                     in
+                     Nodes.replace memo node res;
+                     res
+               in
+               go root
+             in
+             List.iter
+               (fun b ->
+                 let vals_b = List.init 8 (fun sid -> ev.eval b sid) in
+                 let not_vals_b = List.map Bitvector.lognot vals_b in
+                 let b_is_ring = is_ring_expr b in
+                 let matched =
+                   List.find_map
+                     (fun (a, vals_a, not_vals_a, a_is_ring) ->
+                       if (not a_is_ring && not b_is_ring) || cost a + cost b > 1024 then None
+                       else if List.for_all2 Bitvector.equal vals_b vals_a then
+                         if E.is_equal a b then None else Some (`Eq a)
+                       else if List.for_all2 Bitvector.equal vals_b not_vals_a then
+                         if E.is_equal b (E.unary E.Not a) then None else Some (`Not a)
+                       else None)
+                     !reps
+                 in
+                 match matched with
+                 | Some (`Eq a) ->
+                     let a_ring = expand_ring_nots a in
+                     let b_ring = expand_ring_nots b in
+                     Nodes.replace subst b a;
+                     if not (E.is_equal b_ring a_ring) then
+                       ring_eqs := (b_ring, a_ring) :: !ring_eqs
+                 | Some (`Not a) ->
+                     let a_ring = expand_ring_nots a in
+                     let b_ring = expand_ring_nots b in
+                     let neg_m1_ring =
+                       E.binary E.Minus (E.unary E.Minus a_ring) (constant width Z.one)
+                     in
+                     let neg_m1_a =
+                       E.binary E.Minus (E.unary E.Minus a) (constant width Z.one)
+                     in
+                     let not_a = E.unary E.Not a in
+                     Nodes.replace subst b not_a;
+                     if not (E.is_equal b_ring neg_m1_ring) then
+                       ring_eqs := (b_ring, neg_m1_ring) :: !ring_eqs;
+                     linear_eqs := (neg_m1_a, not_a) :: !linear_eqs
+                 | None ->
+                     reps := !reps @ [ (b, vals_b, not_vals_b, b_is_ring) ])
+               atom_list;
+             if Nodes.length subst = 0 then None
+             else
+               let const_bridged = ref false in
+               if Nodes.length const_atoms >= 2 then (
+                 let const_list =
+                   Nodes.fold (fun c () acc -> c :: acc) const_atoms []
+                   |> List.sort E.compare
+                 in
+                 let const_reps = ref [] in
+                 List.iter
+                   (fun c_node ->
+                     match constant_value c_node with
+                     | None -> ()
+                     | Some bv ->
+                         let not_bv = Bitvector.lognot bv in
+                         match
+                           List.find_opt
+                             (fun (_, rep_not_bv) -> Bitvector.equal bv rep_not_bv)
+                             !const_reps
+                         with
+                         | Some (rep_node, _) ->
+                             let neg_m1 =
+                               E.binary E.Minus (E.unary E.Minus rep_node)
+                                 (constant width Z.one)
+                             in
+                             let not_rep = E.unary E.Not rep_node in
+                             Nodes.replace subst c_node not_rep;
+                             ring_eqs := (c_node, neg_m1) :: !ring_eqs;
+                             linear_eqs := (neg_m1, not_rep) :: !linear_eqs;
+                             const_bridged := true
+                         | None ->
+                             const_reps := (c_node, not_bv) :: !const_reps)
+                   const_list);
+               let rec rewrite in_bitwise node =
+                 match Nodes.find_opt subst node with
+                 | Some rep -> rep
+                 | None ->
+                     (match node with
+                     | E.Binary { f = (E.And | E.Or | E.Xor) as f; x; y; _ } ->
+                         E.binary f (rewrite true x) (rewrite true y)
+                     | E.Unary { f = E.Not; x; _ } ->
+                         E.unary E.Not (rewrite true x)
+                     | E.Binary { f = (E.Plus | E.Minus) as f; x; y; _ } when not in_bitwise ->
+                         E.binary f (rewrite false x) (rewrite false y)
+                     | E.Unary { f = E.Minus; x; _ } when not in_bitwise ->
+                         E.unary E.Minus (rewrite false x)
+                     | E.Binary { f = E.Mul; x; y; _ }
+                       when (not in_bitwise) && Option.is_some (constant_value x) ->
+                         E.binary E.Mul x (rewrite false y)
+                     | E.Binary { f = E.Mul; x; y; _ }
+                       when (not in_bitwise) && Option.is_some (constant_value y) ->
+                         E.binary E.Mul (rewrite false x) y
+                     | other -> other)
+               in
+               let bridged = rewrite false expression in
+               if E.is_equal bridged expression then None
+               else
+                 let linear_props =
+                   linear_candidates ~max_atoms:6 cost bridged
+                   |> List.sort (fun l r -> Int.compare (cost l) (cost r))
+                 in
+                 match linear_props with
+                 | lin :: _ ->
+                     let r_eqs = !ring_eqs in
+                     let l_eqs = (bridged, lin) :: !linear_eqs in
+                     let final_cand, r_eqs, l_eqs =
+                       if cost lin <= 2048 then
+                         let prev_lin = !linear_eqs in
+                         let lin_ring = expand_ring_nots lin in
+                         let added_lin =
+                           let rec take_diff acc cur =
+                             if cur == prev_lin then acc
+                             else
+                               match cur with
+                               | h :: t -> take_diff (h :: acc) t
+                               | [] -> acc
+                           in
+                           take_diff [] !linear_eqs
+                         in
+                         linear_eqs := prev_lin;
+                         match ring_polynomial_candidate cost lin_ring with
+                         | Some simp when cost simp < cost lin ->
+                             simp, (lin_ring, simp) :: r_eqs, added_lin @ l_eqs
+                         | _ -> lin, r_eqs, l_eqs
+                       else lin, r_eqs, l_eqs
+                     in
+                     if cost final_cand < c_expr then
+                       Some (final_cand, List.rev r_eqs, List.rev l_eqs)
+                     else None
+                 | [] ->
+                     if (not !const_bridged) && cost bridged < c_expr then
+                       Some (bridged, List.rev !ring_eqs, List.rev !linear_eqs)
+                     else None
+         with Too_complex -> None)
+    | _ -> None
+
 let ring_complement_factor_candidate cost expression =
   let rec flatten sign node result = match node with
     | E.Binary { f = E.Plus; x; y; _ } -> flatten sign y (flatten sign x result)

@@ -5032,3 +5032,70 @@ Aggregate-only validation records are 102/124 at `1.1812x` for core64,
 190 to 192 at typed64. The formerly blocked order-three family reaches 13/18
 exact at 32 bits and 15/18 at 16 bits. Core16 establishes the first 90%
 capabilities result. No individual validation case was inspected.
+
+## Round 114 adversarial polynomial MBA, ring-bridged bitwise MBA, rank-1 bilinear factoring, and low-degree 2-adic reduction
+
+Round 114 adds a width-polymorphic adversarial polynomial MBA benchmark
+generator (`scripts/generate_hard_poly_mba.py`, 9 families x 20 cases across
+`w64`, `w32`, and `w16` = 540 cases, deterministic 80/20 `dev`/`val` split,
+enforcing zero bare ground-truth substrings) covering composed permutation
+polynomials over MBA atoms, 2- and 3-variable De Jonquieres triangular
+nonlinear maps, expanded buried 2-adic nilpotent ideals, coupled bivariate
+bilinear products, bitwise-atom permutations, two-layer nested compositions,
+bitwise-split multiplications, and degree-12 two-step Newton/Hensel-lifted
+inverses.
+
+To solve these generically without touching `src/proof/rewrite_proof.ml` or
+introducing SMT overhead, Round 114 adds three general algebraic normalization
+improvements:
+
+- **`ring_bridged_bitwise_linear_candidate`** (`src/greysynth/norm_nonlinear.ml`):
+  bridges ring-equivalent (`a == b`) and ring-complement (`b == -a - 1 == ~a`)
+  non-constant polynomial operands across bitwise `& | ^ ~` boundaries (also
+  expanding ring-embedded `~u -> -u - 1` via `linear_mba_mod2w`, bridging
+  complementary constant masks only when a non-constant ring pair also bridges,
+  and applying post-linear ring cleanup after expanding `~`), certified solely
+  through `ring_mod2w` and `linear_mba_mod2w` with zero SMT. Runs after
+  `dag-gf2-masked-xor` and `dag-semilinear-mba` and reuses `!Config.evaluator`.
+- **`ring_bilinear_factor_candidate`** (`src/greysynth/norm_nonlinear.ml`):
+  factors rank-1 bilinear expressions `c00 + c10*A + c01*B + c11*A*B` over
+  `Z/2^w Z` into `(A + p)*(B + q)` (or odd-scaled equivalents) whenever `c11`
+  is odd and `c00*c11 == c10*c01 (mod 2^w)`, certified via `ring_mod2w`.
+- **Low-degree 2-adic `reduce_modular_polynomial`** (`src/greysynth/norm_poly.ml`):
+  sizes Stirling tables to `max_exp + 1` instead of `67 x 67`, skips
+  multilinear expressions (`max_exp < 2`), and allows genuine 2-adic falling-
+  factorial reductions (`bits = w - v2(k!)`) at any degree >= 2 via zero-SMT
+  `poly_mod2w` instead of restricting to degree >= 8.
+
+`test/round114_test.ml` verifies all three passes (positive and negative cases)
+at widths 16/32/64 with independent `Rewrite_proof.verify` replay confirming
+`proved_compositional` and `direct_proofs = 0`. `DUNE_CONFIG__JOBS=1 make test`
+passes warning-clean (`137.7s`). `src/proof/rewrite_proof.ml` is unchanged.
+
+Proof-first 8-worker audits (`full-audit-after-config.json`, 5s budget,
+aggregate-only on all `val` splits) establish every row with zero refutations,
+unknowns, errors, or audit timeouts:
+
+| Round-114 suite/panel | Established | Exact <= reference | Quality | Wall time |
+|---|---:|---:|---:|---:|
+| hard_poly_mba w64 (base -> R114) | 180/180 | 136 -> **180/180 (100.0%)** | 1.9915x -> **1.0000x** | 60.0s -> **14.2s** |
+| hard_poly_mba w32 (unseen) | 180/180 | **180/180 (100.0%)** | **1.0000x** | **10.8s** |
+| hard_poly_mba w16 (unseen) | 180/180 | **180/180 (100.0%)** | **1.0000x** | **11.2s** |
+| regression_smoke | 62/62 | 57/62 (62/62 strict) | **0.7797x** | **18.3s** |
+| core64 capabilities | 448/448 | **405/448 (90.4%)** | **1.0562x** | 328.5s suite |
+| core64 OSES-inspired | 190/190 | **142/190 (74.7%)** | **1.3706x** | — |
+| core64 regression | 22/22 | 22/22 (100.0%) | 1.0000x | — |
+| core32 capabilities (unseen) | 448/448 | **408/448 (91.1%)** | **1.0284x** | 264.3s suite |
+| core32 OSES-inspired (unseen) | 190/190 | 152/190 (80.0%) | 1.2711x | — |
+| core32 regression (unseen) | 22/22 | 22/22 (100.0%) | 1.0000x | — |
+
+On `hard_poly_mba`, all three widths reach 134/134 `dev` and 46/46 aggregate
+`val` exact (`1.0000x`), with 483/540 cases replaying with zero SMT queries
+(`direct_proofs = 0`). On Leeky v2, `core64` crosses 90% capabilities for the
+first time (+9 capabilities, +3 OSES, +12 total exact: 557 -> 569/660;
+aggregate-only `val` improves from 102/124 at `1.1812x` to 103/124 at
+`1.1480x`), and unseen `core32` crosses 91% capabilities (+7 capabilities, +5
+total exact: 577 -> 582/660; aggregate-only `val` holds 110/125 while improving
+from `1.1341x` to `1.1173x`). On `regression_smoke`, two large OSES cases also
+shrink further (`3864 -> 1292` and `151559 -> 149293`). No individual
+validation case was inspected.

@@ -444,6 +444,13 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  ~equalities:[] ~semilinear_mba_equalities:[ !result, candidate ]
                  !result candidate -> result := candidate
         | _ -> ());
+        (match if cost !result >= 5 && cost !result <= 4096
+           then ring_bridged_bitwise_linear_candidate cost !result else None with
+        | Some (candidate, ring_equalities, linear_mba_equalities)
+          when Rewrite.accepts_compositional ~pass:"dag-ring-bridged-bitwise-linear"
+                 ~equalities:[] ~ring_equalities ~linear_mba_equalities
+                 !result candidate -> result := candidate
+        | _ -> ());
         (match !result with
         | E.Binary { f = E.Plus; x; y; _ }
           when expression_cost <= 16_384 && cost !result <= 24
@@ -606,6 +613,12 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
         (match ring_rectangle_factor_candidate cost !result with
         | Some candidate
           when Rewrite.accepts_compositional ~pass:"dag-ring-rectangle-factor"
+                 ~equalities:[] ~ring_equalities:[ !result, candidate ]
+                 !result candidate -> result := candidate
+        | _ -> ());
+        (match ring_bilinear_factor_candidate cost !result with
+        | Some candidate
+          when Rewrite.accepts_compositional ~pass:"dag-ring-bilinear-factor"
                  ~equalities:[] ~ring_equalities:[ !result, candidate ]
                  !result candidate -> result := candidate
         | _ -> ());
