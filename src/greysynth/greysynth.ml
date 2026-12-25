@@ -513,10 +513,11 @@ let run_preprocessing gt input =
     let rec visit depth node =
       let reduced =
         if size_of_expr node < 32 then None else
-        match Normalization.low_zero_algebra_candidate size_of_expr node with
-        | Some (candidate, equalities, ring_equalities)
+        match Normalization.low_zero_algebra_candidate_decomposed size_of_expr node with
+        | Some (candidate, equalities, linear_mba_equalities, ring_equalities)
           when Rewrite.accepts_compositional ~timeout:0.25
-                 ~pass:"early-low-zero-algebra" ~equalities ~ring_equalities
+                 ~pass:"early-low-zero-algebra" ~equalities
+                 ~linear_mba_equalities ~ring_equalities
                  node candidate -> Some candidate
         | _ -> None
       in
@@ -574,7 +575,8 @@ let run_preprocessing gt input =
     if size_of_expr !best>=512 then
       match Normalization.deep_opaque_ring_polynomial_candidate size_of_expr !best with
       |Some(candidate,linear_mba_equalities,ring_equalities)
-        when Rewrite.accepts_compositional ~pass:"early-root-opaque-ring-polynomial"
+        when dag_size_bounded ~limit:4096 candidate <= dag_size_bounded ~limit:4096 !best
+             && Rewrite.accepts_compositional ~pass:"early-root-opaque-ring-polynomial"
                ~equalities:[] ~linear_mba_equalities ~ring_equalities
                !best candidate->best:=candidate
       |_ ->());
@@ -1070,7 +1072,7 @@ let run_passes gt obf =
             | value -> value
           in
           let result =
-            if size_of_expr rebuilt<512 then rebuilt else
+            if size_of_expr rebuilt < 32 then rebuilt else
             match Normalization.deep_opaque_ring_polynomial_candidate size_of_expr rebuilt with
             |Some(candidate,linear_mba_equalities,ring_equalities)
               when Rewrite.accepts_compositional ~pass:"final-opaque-ring-polynomial"
@@ -1111,6 +1113,16 @@ let run_passes gt obf =
                      ~equalities ~linear_mba_equalities ~ring_equalities
                      result candidate -> candidate
             | _ -> result
+          in
+          let result =
+            if size_of_expr result >= 5 && size_of_expr result <= 1024 then
+              match Normalization.ring_polynomial_candidate size_of_expr result with
+              | Some candidate
+                when Rewrite.accepts_compositional ~pass:"final-ring-mod2w"
+                       ~equalities:[] ~ring_equalities:[ result, candidate ]
+                       result candidate -> candidate
+              | _ -> result
+            else result
           in
           let result = match Normalization.masked_complement_delta_candidate size_of_expr result with
             | Some (candidate, linear_mba_equalities)

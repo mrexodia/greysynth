@@ -756,65 +756,102 @@ let ite_mask_candidate cost expression =
       if cost candidate <= cost expression then Some candidate else None
   | _ -> None
 
-let limb_product_candidate cost expression =
+let limb_product_candidate_decomposed cost expression =
   let width = E.sizeof expression in
-  if width land 1 <> 0 then None else
-  let half = width / 2 and low_mask = Z.pred (Z.shift_left Z.one (width / 2)) in
-  let rec lift_low = function
-    | E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ } when hi = half - 1 -> Some base
-    | E.Unary { f; x; _ } -> Option.map (E.unary f) (lift_low x)
+  let rec lift_low target_bits = function
+    | E.Unary { f = E.Restrict { lo = 0; hi }; x = base; _ }
+      when hi + 1 = target_bits -> Some base
+    | E.Unary { f; x; _ } -> Option.map (E.unary f) (lift_low target_bits x)
     | E.Binary { f = (E.And | E.Or | E.Xor as op); x; y; _ } ->
-        Option.bind (lift_low x) (fun x -> Option.map (fun y -> E.binary op x y) (lift_low y))
+        Option.bind (lift_low target_bits x) (fun x ->
+            Option.map (fun y -> E.binary op x y) (lift_low target_bits y))
     | _ -> None
   in
-  let masked expected = function
+  let detect_low node =
+    match node with
+    | E.Unary { f = E.Uext extension; x; _ }
+      when extension > 0 && extension < width && 2 * (width - extension) >= width ->
+        let k = width - extension in
+        Option.map (fun base -> (k, base)) (lift_low k x)
     | E.Binary { f = E.And; x; y; _ } ->
+        let check mask base =
+          let v = Bitvector.value_of mask in
+          if Z.sign v > 0 && Z.popcount (Z.succ v) = 1 then
+            let k = Z.trailing_zeros (Z.succ v) in
+            if k > 0 && k < width && 2 * k >= width then Some (k, base) else None
+          else None
+        in
         (match x, y with
-        | E.Cst mask, base when Z.equal (Bitvector.value_of mask) expected -> Some base
-        | base, E.Cst mask when Z.equal (Bitvector.value_of mask) expected -> Some base
+        | E.Cst m, base -> check m base
+        | base, E.Cst m -> check m base
         | _ -> None)
     | _ -> None
   in
-  let low node = match node with
-    | E.Unary { f = E.Uext extension; x; _ } when extension = half -> lift_low x
-    | _ -> masked low_mask node
-  and high node =
-    masked (Z.logand (Z.lognot low_mask) (Z.pred (Z.shift_left Z.one width))) node
+  let high_matches k node =
+    let low_mask = Z.pred (Z.shift_left Z.one k) in
+    let expected =
+      Z.logand (Z.lognot low_mask) (Z.pred (Z.shift_left Z.one width))
+    in
+    match node with
+    | E.Binary { f = E.And; x = E.Cst mask; y = base; _ }
+      when Z.equal (Bitvector.value_of mask) expected -> Some base
+    | E.Binary { f = E.And; x = base; y = E.Cst mask; _ }
+      when Z.equal (Bitvector.value_of mask) expected -> Some base
+    | _ -> None
   and factors = function E.Binary { f = E.Mul; x; y; _ } -> [x,y; y,x] | _ -> [] in
   match expression with
   | E.Binary { f = E.Plus; x; y; _ } ->
       let answers = ref [] in
       let offer lo_a b lo_b hi_a =
-        match low lo_a, low lo_b, high hi_a with
-        | Some a, Some same_b, Some same_a when E.is_equal a same_a && E.is_equal b same_b ->
-            let candidate = E.binary E.Mul a b in
-            if cost candidate < cost expression then
-              let hi_b = E.binary E.And
-                  (constant width (Z.logand (Z.lognot low_mask)
-                     (Z.pred (Z.shift_left Z.one width)))) b in
-              let expanded_a = E.binary E.Plus lo_a hi_a
-              and expanded_b = E.binary E.Plus lo_b hi_b in
-              let loab = E.binary E.Mul lo_a b
-              and hiab = E.binary E.Mul hi_a b
-              and hialob = E.binary E.Mul hi_a lo_b
-              and hiahib = E.binary E.Mul hi_a hi_b in
-              let zero_bridge = E.binary E.Mul (zeros width) (E.binary E.Plus a b) in
-              answers := (candidate,
-                [ a, expanded_a; b, expanded_b; hiahib, zero_bridge ],
-                [ expression, E.binary E.Plus loab hialob;
-                  E.binary E.Mul expanded_a b, E.binary E.Plus loab hiab;
-                  E.binary E.Mul hi_a expanded_b, E.binary E.Plus hialob hiahib;
-                  zero_bridge, zeros width;
-                  E.binary E.Plus hialob (zeros width), hialob ]) :: !answers
+        match detect_low lo_a, detect_low lo_b with
+        | Some (ka, a), Some (kb, same_b) when E.is_equal b same_b ->
+            (match high_matches ka hi_a with
+            | Some same_a when E.is_equal a same_a && ka + kb >= width ->
+                let candidate = E.binary E.Mul a b in
+                if cost candidate < cost expression then (
+                  let hi_mask_b =
+                    Z.logand
+                      (Z.lognot (Z.pred (Z.shift_left Z.one kb)))
+                      (Z.pred (Z.shift_left Z.one width))
+                  in
+                  let hi_b = E.binary E.And (constant width hi_mask_b) b in
+                  let expanded_a = E.binary E.Plus lo_a hi_a
+                  and expanded_b = E.binary E.Plus lo_b hi_b in
+                  let loab = E.binary E.Mul lo_a b
+                  and hiab = E.binary E.Mul hi_a b
+                  and hialob = E.binary E.Mul hi_a lo_b
+                  and hiahib = E.binary E.Mul hi_a hi_b in
+                  let qa = E.unary (E.Uext ka) (E.restrict ~lo:ka ~hi:(width - 1) a)
+                  and qb = E.unary (E.Uext kb) (E.restrict ~lo:kb ~hi:(width - 1) b) in
+                  let sha = E.binary E.Lsl qa (constant width (Z.of_int ka))
+                  and shb = E.binary E.Lsl qb (constant width (Z.of_int kb)) in
+                  let fa = E.binary E.Mul (constant width (Z.shift_left Z.one ka)) qa
+                  and fb = E.binary E.Mul (constant width (Z.shift_left Z.one kb)) qb in
+                  answers :=
+                    ( candidate,
+                      [ a, expanded_a; b, expanded_b; hi_a, sha; hi_b, shb ],
+                      [ sha, fa; shb, fb ],
+                      [ expression, E.binary E.Plus loab hialob;
+                        E.binary E.Mul expanded_a b, E.binary E.Plus loab hiab;
+                        E.binary E.Mul hi_a expanded_b, E.binary E.Plus hialob hiahib;
+                        E.binary E.Mul fa fb, zeros width;
+                        E.binary E.Plus hialob (zeros width), hialob ] )
+                    :: !answers)
+            | _ -> ())
         | _ -> ()
       in
       List.iter (fun (lo_a, b) -> List.iter (fun (lo_b, hi_a) ->
           offer lo_a b lo_b hi_a) (factors y)) (factors x);
       List.iter (fun (lo_a, b) -> List.iter (fun (lo_b, hi_a) ->
           offer lo_a b lo_b hi_a) (factors x)) (factors y);
-      !answers |> List.sort (fun (a,_,_) (b,_,_) -> Int.compare (cost a) (cost b))
+      !answers |> List.sort (fun (a,_,_,_) (b,_,_,_) -> Int.compare (cost a) (cost b))
       |> List.find_opt (fun _ -> true)
   | _ -> None
+
+let limb_product_candidate cost expression =
+  Option.map
+    (fun (cand, smt, lin, ring) -> (cand, smt @ lin, ring))
+    (limb_product_candidate_decomposed cost expression)
 
 let complement_offset_candidate cost expression =
   let rec flatten sign node result = match node with
@@ -1383,28 +1420,9 @@ let carmichael_parity_power_candidate cost expression =
 
 let high_mask_ideal_cancel_candidate cost expression =
   if cost expression>4096 then None else
+  match expression with
+  | E.Binary { f = (E.Plus | E.Minus); _ } ->
   let width=E.sizeof expression in
-  let complement_bridges=ref[]and canonical_ring_bridges=ref[]in
-  let rec canonicalize node =
-    let result=match node with
-      |(E.Binary { f=E.Minus;x=E.Unary { f=E.Not;x=a;_ };y=b;_ }as original)->
-          let value=E.unary E.Not(E.binary E.Plus(canonicalize a)(canonicalize b))in
-          complement_bridges:=(original,value)::!complement_bridges;value
-      |(E.Binary { f=E.Plus;x=E.Unary { f=E.Not;x=a;_ };y=b;_ }as original)
-      |(E.Binary { f=E.Plus;x=b;y=E.Unary { f=E.Not;x=a;_ };_ }as original)->
-          let value=E.unary E.Not(E.binary E.Minus(canonicalize a)(canonicalize b))in
-          complement_bridges:=(original,value)::!complement_bridges;value
-      |E.Unary { f;x;_ }->E.unary f(canonicalize x)
-      |(E.Binary { f;x;y;_ }as original)->
-          let x=canonicalize x and y=canonicalize y in
-          let value=if (f=E.Mul||f=E.And||f=E.Or||f=E.Xor)&&E.compare y x<0
-            then E.binary f y x else E.binary f x y in
-          if not(E.is_equal original value)then
-            if f=E.Mul then canonical_ring_bridges:=(original,value)::!canonical_ring_bridges
-            else complement_bridges:=(original,value)::!complement_bridges;
-          value
-      |_ ->node in result
-  in
   let parse_mask=function
     |E.Binary { f=E.And;x=E.Cst mask;y=body;_ }
     |E.Binary { f=E.And;x=body;y=E.Cst mask;_ }->
@@ -1423,6 +1441,54 @@ let high_mask_ideal_cancel_candidate cost expression =
     |E.Unary { f=E.Minus;x;_ }->signed(not positive)result x
     |value->(positive,value)::result
   in
+  let terms=signed true[]expression|>Array.of_list in
+  let mask_count = ref 0 in
+  for idx = 0 to Array.length terms - 1 do
+    if Option.is_some (parse_mask (snd terms.(idx))) then incr mask_count
+  done;
+  if !mask_count < 2 then None else
+  let complement_bridges=ref[]and canonical_ring_bridges=ref[]in
+  let rec canonicalize node =
+    let result=match node with
+      |E.Binary { f=E.Minus;x=E.Unary { f=E.Not;x=a;_ };y=b;_ }->
+          let a' = canonicalize a and b' = canonicalize b in
+          let rebuilt = E.binary E.Minus (E.unary E.Not a') b' in
+          let value=E.unary E.Not(E.binary E.Plus a' b')in
+          complement_bridges:=(rebuilt,value)::!complement_bridges;value
+      |E.Binary { f=E.Plus;x=E.Unary { f=E.Not;x=a;_ };y=b;_ } ->
+          let a' = canonicalize a and b' = canonicalize b in
+          let rebuilt = E.binary E.Plus (E.unary E.Not a') b' in
+          let value=E.unary E.Not(E.binary E.Minus a' b')in
+          complement_bridges:=(rebuilt,value)::!complement_bridges;value
+      |E.Binary { f=E.Plus;x=b;y=E.Unary { f=E.Not;x=a;_ };_ }->
+          let a' = canonicalize a and b' = canonicalize b in
+          let rebuilt = E.binary E.Plus b' (E.unary E.Not a') in
+          let value=E.unary E.Not(E.binary E.Minus a' b')in
+          complement_bridges:=(rebuilt,value)::!complement_bridges;value
+      |E.Unary { f;x;_ }->E.unary f(canonicalize x)
+      |E.Binary { f;x;y;_ }->
+          let x=canonicalize x and y=canonicalize y in
+          let rebuilt = E.binary f x y in
+          let value =
+            match f, x, y with
+            | E.Xor, E.Unary { f = E.Not; x = a; _ }, b
+            | E.Xor, b, E.Unary { f = E.Not; x = a; _ } ->
+                let left, right = if E.compare a b <= 0 then a, b else b, a in
+                E.unary E.Not (E.binary E.Xor left right)
+            | (E.Plus | E.Mul | E.And | E.Or | E.Xor), _, _ when E.compare y x < 0 ->
+                E.binary f y x
+            | _ -> rebuilt
+          in
+          if not(E.is_equal rebuilt value)then
+            if f=E.Mul || f=E.Plus then canonical_ring_bridges:=(rebuilt,value)::!canonical_ring_bridges
+            else complement_bridges:=(rebuilt,value)::!complement_bridges;
+          value
+      |_ ->node in result
+  in
+  let signed_expr positive value=if positive then value else E.unary E.Minus value in
+  let rebuild replacements =
+    replacements|>List.map(fun(sign,value)->signed_expr sign value)
+    |>function []->zeros width|values->build_balanced E.Plus values in
   let relation base other =
     let compare_term(left_sign,left)(right_sign,right)=
       let order=Bool.compare left_sign right_sign in
@@ -1437,13 +1503,10 @@ let high_mask_ideal_cancel_candidate cost expression =
     let remaining=List.fold_left(fun result term->Option.bind result(remove_one term))
       (Some other_terms)base_terms in
     match remaining with
-    |Some[(positive,ideal)]->Some(positive,ideal)|_->None
+    |Some[(positive,ideal)]->Some(positive,ideal)
+    |Some(_ :: _ as items)->Some(true,rebuild items)
+    |_->None
   in
-  let terms=signed true[]expression|>Array.of_list in
-  let signed_expr positive value=if positive then value else E.unary E.Minus value in
-  let rebuild replacements =
-    replacements|>List.map(fun(sign,value)->signed_expr sign value)
-    |>function []->zeros width|values->build_balanced E.Plus values in
   let answer=ref None in
   for i=0 to Array.length terms-1 do
     for j=i+1 to Array.length terms-1 do
@@ -1454,7 +1517,7 @@ let high_mask_ideal_cancel_candidate cost expression =
           let lbase=canonicalize lbase_raw and rbase=canonicalize rbase_raw in
           let attempt base perturbed perturbed_body perturbed_sign positive ideal =
             if low_zero_bits ideal<k then None else
-            Option.map(fun low_edges->
+            Option.map(fun (low_smt, low_lin, low_ring) ->
               let mask_expr=E.constant mask in
               let masked value=E.binary E.And mask_expr value in
               let masked_i=masked ideal in
@@ -1473,12 +1536,12 @@ let high_mask_ideal_cancel_candidate cost expression =
                 else if index=i||index=j then fst term,masked base else term)in
               let normalized=rebuild normalized_terms in
               if cost candidate>=cost expression then None
-              else Some(candidate,low_edges@[masked_perturbed,distributed],
-                List.rev !complement_bridges,
-                List.rev !canonical_ring_bridges@
+              else Some(candidate,low_smt@[masked_perturbed,distributed],
+                List.rev !complement_bridges @ low_lin,
+                List.rev !canonical_ring_bridges @ low_ring @
                 [perturbed_body,canonical_body;
                  expression,rebuild(Array.to_list terms);normalized,masked_candidate]))
-              (low_zero_mask_proof ideal k)|>Option.join
+              (low_zero_mask_proof_decomposed ideal k)|>Option.join
           in
           let result=match relation lbase rbase with
             |Some(positive,ideal)->attempt lbase right rbase sign_j positive ideal
@@ -1489,6 +1552,7 @@ let high_mask_ideal_cancel_candidate cost expression =
     done
   done;
   !answer
+  | _ -> None
 
 let compound_borrow_candidate cost expression =
   let direct_borrow =
@@ -2217,6 +2281,45 @@ let ring_rectangle_factor_candidate cost expression =
       (product_parts unit_term)) terms;
   !answers |> List.sort (fun a b -> Int.compare (cost a) (cost b))
   |> List.find_opt (fun _ -> true)
+
+let bitwise_mux_factor_candidate cost expression =
+  let and_pairs = function
+    | E.Binary { f = E.And; x; y; _ } -> [ x, y; y, x ]
+    | _ -> []
+  in
+  let op_pairs = function
+    | E.Binary { f = (E.Xor | E.And | E.Or as op); x; y; _ } ->
+        [ op, x, y; op, y, x ]
+    | _ -> []
+  in
+  match expression with
+  | E.Binary { f = (E.Or | E.Xor | E.Plus); x = left; y = right; _ } ->
+      and_pairs left
+      |> List.find_map (fun (s1, v1) ->
+             and_pairs right
+             |> List.find_map (fun (s2, v2) ->
+                    let complements =
+                      (match s1 with E.Unary { f = E.Not; x = a; _ } -> E.is_equal a s2 | _ -> false)
+                      || (match s2 with E.Unary { f = E.Not; x = a; _ } -> E.is_equal a s1 | _ -> false)
+                    in
+                    if not complements then None
+                    else
+                      op_pairs v1
+                      |> List.find_map (fun (op1, a1, p) ->
+                             op_pairs v2
+                             |> List.find_map (fun (op2, a2, q) ->
+                                    if op1 = op2 && E.is_equal a1 a2 then
+                                      let mux =
+                                        E.binary E.Or
+                                          (E.binary E.And s1 p)
+                                          (E.binary E.And s2 q)
+                                      in
+                                      let candidate = E.binary op1 a1 mux in
+                                      if cost candidate < cost expression then
+                                        Some candidate
+                                      else None
+                                    else None))))
+  | _ -> None
 
 let ring_bilinear_factor_candidate cost expression =
   let c_expr = cost expression in

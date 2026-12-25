@@ -5099,3 +5099,97 @@ total exact: 577 -> 582/660; aggregate-only `val` holds 110/125 while improving
 from `1.1341x` to `1.1173x`). On `regression_smoke`, two large OSES cases also
 shrink further (`3864 -> 1292` and `151559 -> 149293`). No individual
 validation case was inspected.
+
+## Round 115 shift/ARX/radix-limb algebra, zero-multiplier low-zero proofs, and recursive bitwise canonicalization
+
+Round 115 adds a width-polymorphic adversarial Shift / ARX / Radix-Limb MBA
+benchmark generator (`scripts/generate_hard_shift_arx_mba.py`, 12 families x 20
+cases across `w64`, `w32`, and `w16` = 720 cases, deterministic 80/20
+`dev`/`val` split, enforcing zero bare ground-truth substrings and 256-sample
+verified) covering ARX xorshift/rotation multiplicative inverses, Feistel shift
+rounds, non-half radix-limb products, crossed-radix phase products, high-mask
+shift linearity, carry-midpoint MBAs, Hensel-lifted nonlinear XOR T-functions
+(2-var and 4-var), and three-factor high-mask nilpotent ideals.
+
+To solve both these adversarial shift/radix/ARX constructions and Leeky v2's
+hardest remaining divided-difference, dyadic-quotient, and crossed-radix
+families generically — with **zero edits to `src/proof/rewrite_proof.ml`** —
+Round 115 introduces five general algebraic and proof-decomposition upgrades:
+
+- **Zero-multiplier, 1-variable abstracted low-zero proofs**
+  (`src/greysynth/norm_peepholes.ml`): replaces monolithic 64-bit `bvmul` and
+  unabstractable `(value, mask & value)` SMT edges in `low_zero_mask_proof`,
+  `nilpotent`, `prove`, `reduced_bilinear`, and `truncated_product` with
+  `low_zero_mask_proof_decomposed` and `factor_high_decomposed`. Every SMT edge
+  abstracts to a single fresh variable (`inner << k == mask & (2^k * inner)`),
+  while `2^k * inner == inner << k`, `And`/`Or`/`Xor` mask closure, XOR-delta
+  splitting, and `(2^k * qa) * (2^{w-k} * qb) == 0` discharge through zero-SMT
+  `linear_mba_mod2w` and `ring_mod2w`. Also adds `normalize_xor_delta_ring` to
+  recover ring-distributed XOR deltas `(-y) + ((-x) + ((x + y) ^ X))`.
+- **Arbitrary-split radix-limb product recovery**
+  (`src/greysynth/norm_nonlinear.ml`): generalizes `limb_product_candidate_decomposed`
+  from hardcoded `width / 2` to arbitrary splits `ka + kb >= width` (including
+  non-half `k > w/2` and odd widths) using zero-multiplier decomposed proofs.
+- **High-mask ideal cancellation & zero-SMT bitwise mux factoring**
+  (`src/greysynth/norm_nonlinear.ml`, `src/greysynth/normalization.ml`): fixes
+  `high_mask_ideal_cancel_candidate` to bridge `(rebuilt, value)` rather than
+  `(original, value)` across `(~a) - b -> ~(a + b)` inside commuted `Mul`,
+  adds O(terms) fast-exit gating (`mask_count >= 2`), multi-term low-zero ideal
+  support, `a ^ (~b) -> ~(a ^ b)` canonicalization, and wires
+  `dag-high-mask-ideal` inside `dag_bottom_up_simplify`. Adds zero-SMT
+  `bitwise_mux_factor_candidate` for `((~s) & (a op p)) | (s & (a op q)) ->
+  a op (((~s) & p) | (s & q))` (`op in {Xor, And, Or}`).
+- **Recursive bitwise canonicalization & nonlinear `Lsl -> Mul` bridging**
+  (`src/greysynth/norm_poly.ml`, `src/greysynth/greysynth.ml`): adds recursive
+  `rewrite_bw` (`~(~x)`, `a ^ (~b) -> ~(a ^ b)`, `(~a) ^ (~b) -> a ^ b`,
+  `(~a) - b -> ~(a + b)`, `(~a) + b -> ~(a - b)`, commuted `+`/`*`/`&`/`|`/`^`)
+  and `Lsl -> (2^s) * x` bridging inside `deep_opaque_ring_polynomial_candidate`,
+  adds nonlinear-only (`has_nonlinear_mul x`) `Lsl -> (2^s) * x` bridging to
+  `ring_not_bridge_candidate`, lowers `final-opaque-ring-polynomial` from 512
+  to 32, adds `final-ring-mod2w` after `final-high-mask-ideal`, and guards
+  `early-root-opaque-ring-polynomial` against DAG-expanding early rewrites
+  (`dag_size_bounded candidate <= dag_size_bounded !best`).
+- **Fast dev test target & Round 115 regression tests**
+  (`Makefile`, `test/dune`, `test/round115_test.ml`): adds `make test-fast` and
+  `test/round115_test.ml` testing all five passes across widths 16/32/64 with
+  independent `Rewrite_proof.verify` replay (`proved_compositional`, zero SMT
+  where applicable). Full `DUNE_CONFIG__JOBS=1 make test` passes warning-clean
+  (`117s`). `src/proof/rewrite_proof.ml` is unchanged.
+
+Proof-first 8-worker audits (`full-audit-after-config.json`, 5s budget,
+aggregate-only on all `val` splits) establish every row with **zero
+refutations, zero unknowns, zero errors, and zero audit timeouts**:
+
+| Round-115 suite/panel | Established | Exact <= reference | Quality | Wall time |
+|---|---:|---:|---:|---:|
+| hard_shift_arx_mba w64 | 240/240 | **238/240 (99.2%)** | **1.0298x** | 143s |
+| hard_shift_arx_mba w32 (unseen) | 240/240 | **240/240 (100.0%)** | **1.0000x** | 33s |
+| hard_shift_arx_mba w16 (unseen) | 240/240 | **239/240 (99.6%)** | **1.0149x** | 31s |
+| hard_poly_mba w64 | 180/180 | **180/180 (100.0%)** | **1.0000x** | 15s |
+| regression_smoke | 62/62 | 57/58 (62/62 strict) | **0.7797x** | 19s |
+| core64 capabilities | 448/448 | **405/448 (90.4%)** | **1.0507x** | 322s suite |
+| core64 OSES-inspired | 190/190 | **155/190 (81.6%)** | **1.1737x** | — |
+| core64 regression | 22/22 | 22/22 (100.0%) | 1.0000x | — |
+| core32 capabilities (unseen) | 448/448 | 405/448 (90.4%) | 1.0562x | 271s suite |
+| core32 OSES-inspired (unseen) | 190/190 | **159/190 (83.7%)** | **1.1771x** | — |
+| core32 regression (unseen) | 22/22 | 22/22 (100.0%) | 1.0000x | — |
+
+On `hard_shift_arx_mba` across all 720 cases (3 widths), GreySynth achieves
+**717/720 (99.6%)** exact overall and **165/165 (100.0%, `1.0000x`)** on
+aggregate-only `val` splits (`55/55` at each of `w64`, `w32`, and `w16`), with
+`radix-nonhalf-limb-product` jumping from `5/20 (25.0%, 4.304x)` to `20/20
+(100.0%, 1.0000x)` at `w64`, `radix-crossed-phase-product` jumping from `18/20
+(1.298x)` to `20/20 (100.0%, 1.0000x)` (and proof replay dropping from timeout
+to `<= 3.47s` max across all 240 cases), and `arx-tfunc-hensel-xor-inverse`
+reaching `20/20 (100.0%, 1.0000x)` at all three widths. On Leeky v2 `core64`,
+OSES jumps by **+13 exact hits** (`142 -> 155/190`, `74.7% -> 81.6%`, geomean
+`1.3706x -> 1.1737x`, driven by `oses-dyadic-quotient-products` jumping from
+`23/39` to `37/39` [`94.9%`, `1.072x`] and `correlated-divided-difference`
+improving `3/8 -> 4/8` [`16.87x -> 11.413x`]), `crossed-radix-phase-products`
+improves `8/18 -> 9/18` (`7.81x -> 6.179x`), total `core64` rises from
+`569 -> 582/660` (`88.2%`), and aggregate-only `val` improves from `103/124`
+at `1.1480x` to **105/124 (84.7%) at `1.0790x`**. On unseen Leeky v2 `core32`,
+OSES rises `+7` (`152 -> 159/190`, `83.7%`, `1.2711x -> 1.1771x`), total rises
+`582 -> 586/660` (`88.8%`), and aggregate-only `val` improves from `110/125`
+at `1.1173x` to **112/125 (89.6%) at `1.0750x`** (while capabilities varies
+slightly from 408 to 405). No individual validation case was inspected.

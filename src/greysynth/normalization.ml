@@ -269,10 +269,11 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  ~linear_mba_equalities:[ !result, candidate ] !result candidate ->
             result := candidate
         | _ -> ());
-        (match limb_product_candidate cost !result with
-        | Some (candidate, equalities, ring_equalities)
+        (match limb_product_candidate_decomposed cost !result with
+        | Some (candidate, equalities, linear_mba_equalities, ring_equalities)
           when Rewrite.accepts_compositional ~timeout:0.5 ~pass:"dag-limb-product"
-                 ~equalities ~ring_equalities !result candidate -> result := candidate
+                 ~equalities ~linear_mba_equalities ~ring_equalities
+                 !result candidate -> result := candidate
         | _ -> ());
         (match factored_xor_delta_candidate cost !result with
         | Some (candidate, linear_mba_equalities, ring_equalities)
@@ -640,20 +641,28 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                  ~equalities:[] ~linear_mba_equalities:[ !result, candidate ]
                  !result candidate -> result := candidate
         | _ -> ());
-        (match low_zero_ideal_candidate cost !result with
-        |Some(candidate,equalities,ring_equalities)
+        (match bitwise_mux_factor_candidate cost !result with
+        | Some candidate
+          when Rewrite.accepts_compositional ~pass:"dag-bitwise-mux-factor"
+                 ~equalities:[] ~linear_mba_equalities:[ !result, candidate ]
+                 !result candidate -> result := candidate
+        | _ -> ());
+        (match low_zero_ideal_candidate_decomposed cost !result with
+        |Some(candidate,equalities,linear_mba_equalities,ring_equalities)
           when Rewrite.accepts_compositional ~timeout:0.5 ~pass:"dag-low-zero-ideal"
-                 ~equalities ~ring_equalities !result candidate->result:=candidate
+                 ~equalities ~linear_mba_equalities ~ring_equalities
+                 !result candidate->result:=candidate
         |_ ->());
         (match !result with
         | E.Binary { f = operation; _ }
           when (operation = E.Mul && cost !result <= 2048)
                || (operation = E.Minus && cost !result <= 4096) ->
-            (match low_zero_algebra_candidate cost !result with
-            | Some (candidate, equalities, ring_equalities)
+            (match low_zero_algebra_candidate_decomposed cost !result with
+            | Some (candidate, equalities, linear_mba_equalities, ring_equalities)
               when Rewrite.accepts_compositional ~timeout:2.0 ~allow_equal_cost:true
                      ~pass:"dag-low-zero-algebra"
-                     ~equalities ~ring_equalities !result candidate ->
+                     ~equalities ~linear_mba_equalities ~ring_equalities
+                     !result candidate ->
                 result := candidate
             | _ -> ())
         | _ -> ());
@@ -731,6 +740,15 @@ let dag_bottom_up_simplify ?(minimal = false) ?(zero_smt = false)
                      ~linear_mba_equalities ~ring_equalities !result candidate
                 then result := candidate
             | None -> ())
+        | _ -> ());
+        (match if cost !result <= 2048
+           then high_mask_ideal_cancel_candidate cost !result else None with
+        | Some (candidate, equalities, linear_mba_equalities, ring_equalities)
+          when try_smt (fun () ->
+                 Rewrite.accepts_compositional ~timeout:0.25
+                   ~pass:"dag-high-mask-ideal"
+                   ~equalities ~linear_mba_equalities ~ring_equalities
+                   !result candidate) -> result := candidate
         | _ -> ());
         let ring_candidate =
           if cost !result >= 256 then

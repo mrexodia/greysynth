@@ -56,82 +56,104 @@ let top_mask width bits =
        (Z.shift_left (Z.pred (Z.shift_left Z.one (width - bits))) bits)
        (Z.pred (Z.shift_left Z.one width)))
 
-let rec low_zero_mask_proof ?(depth = 12) node bits =
+let rec low_zero_mask_proof_decomposed ?(depth = 12) node bits =
   let width = E.sizeof node in
   if depth <= 0 || bits < 1 || bits >= width || low_zero_bits node < bits then None
   else
     let mask = top_mask width bits in
+    let low_mask = E.unary E.Not mask in
     let masked value = E.binary E.And mask value in
-    let next value = low_zero_mask_proof ~depth:(depth - 1) value bits in
-    let finish edges value = Some (edges @ [ value, masked value ]) in
+    let pow2_k = constant width (Z.shift_left Z.one bits) in
+    let shift_k = constant width (Z.of_int bits) in
+    (* Abstract-friendly 1-var proof of (2^bits * inner) == mask & (2^bits * inner):
+       max common subtree of (inner << bits) and (mask & (2^bits * inner)) is `inner`! *)
+    let prove_pow2_masked inner =
+      let mul_e = E.binary E.Mul pow2_k inner in
+      let sh_e = E.binary E.Lsl inner shift_k in
+      ([ sh_e, masked mul_e ], [ mul_e, sh_e ])
+    in
+    (* Abstract-friendly 1-var proof of (mask & v) == 2^bits * q_v:
+       max common subtree of (mask & v) and (uext(bits)(restrict(bits,w-1) v) << bits) is `v`! *)
+    let factor_masked v =
+      let q = E.unary (E.Uext bits) (E.restrict ~lo:bits ~hi:(width - 1) v) in
+      let sh_q = E.binary E.Lsl q shift_k in
+      let mul_q = E.binary E.Mul pow2_k q in
+      (q, mul_q, [ masked v, sh_q ], [ sh_q, mul_q ])
+    in
+    (* Prove (op (masked a) (masked b)) == masked (op (masked a) (masked b))
+       for op in {Plus, Minus} with 1-var abstracted SMT only! *)
+    let prove_arith_masked op a b =
+      let qa, mula, sa, la = factor_masked a in
+      let qb, mulb, sb, lb = factor_masked b in
+      let combined = E.binary op qa qb in
+      let mul_comb = E.binary E.Mul pow2_k combined in
+      let sp, lp = prove_pow2_masked combined in
+      let lhs = E.binary op mula mulb in
+      (sa @ sb @ sp, la @ lb @ lp, [ lhs, mul_comb ])
+    in
+    let next value = low_zero_mask_proof_decomposed ~depth:(depth - 1) value bits in
+    let merge (s1, l1, r1) (s2, l2, r2) = (s1 @ s2, l1 @ l2, r1 @ r2) in
+    let prove_const_mul value y =
+      let v = Bitvector.value_of value in
+      if Z.equal v Z.zero then
+        Some ([], [ zeros width, masked (zeros width) ], [ node, zeros width ])
+      else
+        let shift = Z.trailing_zeros v in
+        let odd = Z.shift_right v shift in
+        let inner =
+          if Z.equal odd Z.one then y
+          else E.binary E.Mul (constant width odd) y
+        in
+        let pow2_s = constant width (Z.shift_left Z.one shift) in
+        let pow2_mul = E.binary E.Mul pow2_s inner in
+        let shifted = E.binary E.Lsl inner (constant width (Z.of_int shift)) in
+        let ring_edges = if E.is_equal node pow2_mul then [] else [ node, pow2_mul ] in
+        Some ([ shifted, masked pow2_mul ], [ pow2_mul, shifted ], ring_edges)
+    in
     match node with
-    | E.Cst _ -> Some [ node, masked node ]
+    | E.Cst _ -> Some ([], [ node, masked node ], [])
     | E.Binary { f = E.Mul; x = E.Cst value; y; _ }
-      when (let value = Bitvector.value_of value in
-            Z.equal value Z.zero || Z.trailing_zeros value >= bits) ->
-        let value = Bitvector.value_of value in
-        if Z.equal value Z.zero then Some [ node, masked (zeros width) ]
-        else
-          let shift = Z.trailing_zeros value in
-          let shifted = E.binary E.Lsl y (constant width (Z.of_int shift)) in
-          let odd = Z.shift_right value shift in
-          let rebuilt = if Z.equal odd Z.one then shifted
-            else E.binary E.Mul (constant width odd) shifted in
-          Some [ node, masked rebuilt; masked rebuilt, masked node ]
-    | E.Binary { f = E.Mul; x; y = E.Cst value; _ }
-      when (let value = Bitvector.value_of value in
-            Z.equal value Z.zero || Z.trailing_zeros value >= bits) ->
-        let value = Bitvector.value_of value in
-        if Z.equal value Z.zero then Some [ node, masked (zeros width) ]
-        else
-          let shift = Z.trailing_zeros value in
-          let shifted = E.binary E.Lsl x (constant width (Z.of_int shift)) in
-          let odd = Z.shift_right value shift in
-          let rebuilt = if Z.equal odd Z.one then shifted
-            else E.binary E.Mul shifted (constant width odd) in
-          Some [ node, masked rebuilt; masked rebuilt, masked node ]
+      when (let v = Bitvector.value_of value in
+            Z.equal v Z.zero || Z.trailing_zeros v >= bits) ->
+        prove_const_mul value y
+    | E.Binary { f = E.Mul; x = y; y = E.Cst value; _ }
+      when (let v = Bitvector.value_of value in
+            Z.equal v Z.zero || Z.trailing_zeros v >= bits) ->
+        prove_const_mul value y
     | E.Binary { f = E.Lsl; x; y = E.Cst amount; _ }
       when bounded_count width amount >= bits ->
-        let count = bounded_count width amount in
-        let coefficient = constant width (Z.shift_left Z.one count) in
-        let rebuilt = E.binary E.Mul coefficient x in
-        Some [ node, masked rebuilt; masked rebuilt, masked node ]
+        let shift = bounded_count width amount in
+        let pow2_mul = E.binary E.Mul (constant width (Z.shift_left Z.one shift)) x in
+        Some ([ node, masked pow2_mul ], [ node, pow2_mul ], [])
     | E.Unary { f = E.Minus; x; _ } ->
-        Option.bind (next x) (fun edges ->
-            finish edges (E.unary E.Minus (masked x)))
+        Option.map
+          (fun (se, le, re) ->
+            let q, mul_q, sq, lq = factor_masked x in
+            let neg_q = E.unary E.Minus q in
+            let mul_neg = E.binary E.Mul pow2_k neg_q in
+            let sp, lp = prove_pow2_masked neg_q in
+            ( se @ sq @ sp,
+              le @ lq @ lp,
+              re @ [ E.unary E.Minus mul_q, mul_neg ] ))
+          (next x)
     | E.Binary { f = E.Mul; x; y; _ } ->
-        let rec factors result = function
-          | E.Binary { f = E.Mul; x; y; _ } -> factors (factors result x) y
-          | value -> value :: result
+        let prove_mul zero_side other_side =
+          Option.map
+            (fun (se, le, re) ->
+              let q, mul_q, sq, lq = factor_masked zero_side in
+              let prod_inner = E.binary E.Mul q other_side in
+              let prod_q = E.binary E.Mul pow2_k prod_inner in
+              let sp, lp = prove_pow2_masked prod_inner in
+              let mul_side =
+                if E.is_equal zero_side x then E.binary E.Mul mul_q other_side
+                else E.binary E.Mul other_side mul_q
+              in
+              (se @ sq @ sp, le @ lq @ lp, re @ [ mul_side, prod_q ]))
+            (next zero_side)
         in
-        let values = factors [] node in
-        let constant_factor = List.find_opt (function
-          | E.Cst value ->
-              let value = Bitvector.value_of value in
-              Z.equal value Z.zero || Z.trailing_zeros value >= bits
-          | _ -> false) values
-        in
-        (match constant_factor with
-        | Some _ ->
-            if low_zero_bits x >= bits then
-              Option.bind (next x) (fun edges ->
-                  let value = E.binary E.Mul (masked x) y in
-                  let commuted = E.binary E.Mul y (masked x) in
-                  Some (edges @ [ value, masked commuted; masked commuted, masked node ]))
-            else Option.bind (next y) (fun edges ->
-                let value = E.binary E.Mul x (masked y) in
-                let commuted = E.binary E.Mul (masked y) x in
-                Some (edges @ [ value, masked commuted; masked commuted, masked node ]))
-        | None ->
-            if low_zero_bits x >= bits then
-              Option.bind (next x) (fun edges ->
-                  let value = E.binary E.Mul (masked x) y in
-                  Some (edges @ [ value, masked value ]))
-            else if low_zero_bits y >= bits then
-              Option.bind (next y) (fun edges ->
-                  let value = E.binary E.Mul x (masked y) in
-                  Some (edges @ [ value, masked value ]))
-            else None)
+        if low_zero_bits x >= bits then prove_mul x y
+        else if low_zero_bits y >= bits then prove_mul y x
+        else None
     | E.Binary { f = E.Minus; x; y; _ } ->
         let low_slice base = function
           | E.Unary { f=E.Uext extension;
@@ -152,13 +174,13 @@ let rec low_zero_mask_proof ?(depth = 12) node bits =
         in
         let prove_slice prime slice reversed = match sliced prime slice with
           |Some(u,base,swapped) when low_zero_bits u>=bits->
-              Option.map(fun edges->
+              Option.map(fun (se, le, re) ->
                 let masked_u=masked u in
                 let xor=if swapped then E.binary E.Xor base masked_u
                   else E.binary E.Xor masked_u base in
                 let rebuilt=if reversed then E.binary E.Minus slice xor
                   else E.binary E.Minus xor slice in
-                edges@[rebuilt,masked rebuilt])(next u)
+                (se @ [rebuilt, masked rebuilt], le, re))(next u)
           |_ ->None
         in
         let delta shared = function
@@ -167,45 +189,85 @@ let rec low_zero_mask_proof ?(depth = 12) node bits =
               else if E.is_equal second shared then Some first else None
           | _ -> None
         in
+        let prove_xor_delta base u xor_node reversed =
+          Option.map
+            (fun (se, le, re) ->
+              let mu = masked u in
+              let mbase = masked base in
+              let lbase = E.binary E.And low_mask base in
+              let xor_m = match xor_node with
+                | E.Binary { f = E.Xor; x = first; _ } when E.is_equal first base ->
+                    E.binary E.Xor base mu
+                | _ -> E.binary E.Xor mu base
+              in
+              let hi_xor = E.binary E.Xor mbase mu in
+              let split_xor = E.binary E.Plus lbase hi_xor in
+              let split_base = E.binary E.Plus lbase mbase in
+              let diff_raw =
+                if reversed then E.binary E.Minus split_base split_xor
+                else E.binary E.Minus split_xor split_base
+              in
+              let diff_hi =
+                if reversed then E.binary E.Minus mbase hi_xor
+                else E.binary E.Minus hi_xor mbase
+              in
+              let a_arg, b_arg = if reversed then base, hi_xor else hi_xor, base in
+              let sa, la, ra = prove_arith_masked E.Minus a_arg b_arg in
+              ( se @ sa,
+                le @ [ base, split_base; xor_m, split_xor; hi_xor, masked hi_xor ] @ la,
+                re @ [ diff_raw, diff_hi ] @ ra ))
+            (next u)
+        in
         (match prove_slice x y false with
-        |Some edges->Some edges
+        |Some res->Some res
         |None->(match prove_slice y x true with
-        |Some edges->Some edges
+        |Some res->Some res
         |None->(match delta y x with
-        | Some u when low_zero_bits u >= bits ->
-            Option.bind (next u) (fun edges ->
-                let xor = match x with
-                  | E.Binary { f = E.Xor; x = first; _ } when E.is_equal first y ->
-                      E.binary E.Xor y (masked u)
-                  | _ -> E.binary E.Xor (masked u) y
-                in
-                let value = E.binary E.Minus xor y in
-                Some (edges @ [ value, masked value ]))
+        | Some u when low_zero_bits u >= bits -> prove_xor_delta y u x false
         | _ -> (match delta x y with
-            | Some u when low_zero_bits u >= bits ->
-                Option.bind (next u) (fun edges ->
-                    let xor = match y with
-                      | E.Binary { f = E.Xor; x = first; _ } when E.is_equal first x ->
-                          E.binary E.Xor x (masked u)
-                      | _ -> E.binary E.Xor (masked u) x
-                    in
-                    let value = E.binary E.Minus x xor in
-                    Some (edges @ [ value, masked value ]))
+            | Some u when low_zero_bits u >= bits -> prove_xor_delta x u y true
             | _ ->
-                Option.bind (next x) (fun ex ->
-                    Option.bind (next y) (fun ey ->
-                        finish (ex @ ey) (E.binary E.Minus (masked x) (masked y))))))))
-    | E.Binary { f = ((E.Plus | E.Xor | E.Or) as operation); x; y; _ } ->
-        Option.bind (next x) (fun ex ->
-            Option.bind (next y) (fun ey ->
-                finish (ex @ ey) (E.binary operation (masked x) (masked y))))
+                Option.bind (next x) (fun px ->
+                    Option.map (fun py ->
+                        let se, le, re = merge px py in
+                        let sa, la, ra = prove_arith_masked E.Minus x y in
+                        (se @ sa, le @ la, re @ ra))
+                      (next y))))))
+    | E.Binary { f = E.Plus; x; y; _ } ->
+        Option.bind (next x) (fun px ->
+            Option.map (fun py ->
+                let se, le, re = merge px py in
+                let sa, la, ra = prove_arith_masked E.Plus x y in
+                (se @ sa, le @ la, re @ ra))
+              (next y))
+    | E.Binary { f = ((E.Xor | E.Or) as operation); x; y; _ } ->
+        Option.bind (next x) (fun px ->
+            Option.map (fun py ->
+                let se, le, re = merge px py in
+                let v = E.binary operation (masked x) (masked y) in
+                (se, le @ [ v, masked v ], re))
+              (next y))
     | E.Binary { f = E.And; x; y; _ } ->
         if low_zero_bits x >= bits then
-          Option.bind (next x) (fun ex -> finish ex (E.binary E.And (masked x) y))
-        else Option.bind (next y) (fun ey -> finish ey (E.binary E.And x (masked y)))
+          Option.map
+            (fun (se, le, re) ->
+              let v = E.binary E.And (masked x) y in
+              (se, le @ [ v, masked v ], re))
+            (next x)
+        else
+          Option.map
+            (fun (se, le, re) ->
+              let v = E.binary E.And x (masked y) in
+              (se, le @ [ v, masked v ], re))
+            (next y)
     | _ -> None
 
-let low_zero_algebra_candidate_extended cost expression =
+let low_zero_mask_proof ?(depth = 12) node bits =
+  Option.map
+    (fun (se, le, re) -> se @ le @ re)
+    (low_zero_mask_proof_decomposed ~depth node bits)
+
+let low_zero_algebra_candidate_decomposed_extended cost expression =
   let width = E.sizeof expression and zero = zeros (E.sizeof expression) in
   let redundant_high_mask () = match expression with
     |E.Binary { f=E.And;x=E.Cst mask;y=body;_ }
@@ -216,7 +278,7 @@ let low_zero_algebra_candidate_extended cost expression =
         if bits<1||bits>=width||not(Z.equal value
           (Z.shift_left(Z.pred(Z.shift_left Z.one(width-bits)))bits))
            ||low_zero_bits body<bits then None
-        else Option.map(fun edges->body,edges,[])(low_zero_mask_proof body bits)
+        else Option.map(fun (se, le, re)->body,se,le,re)(low_zero_mask_proof_decomposed body bits)
     |_ ->None in
   let low_slice_erasure () = match expression with
     |E.Unary { f=E.Restrict { lo=0;hi };x=body;_ } when hi+1<E.sizeof body->
@@ -224,11 +286,11 @@ let low_zero_algebra_candidate_extended cost expression =
         let bits=hi+1 and restrict value=E.restrict~lo:0~hi value in
         let erase base perturb rebuild =
           if low_zero_bits perturb<bits then None else
-          Option.map(fun edges->
+          Option.map(fun (se, le, re)->
             let masked=E.binary E.And(top_mask source_width bits)perturb in
             let normalized=restrict(rebuild masked)in
-            restrict base,edges@[normalized,restrict base],[])
-            (low_zero_mask_proof perturb bits)in
+            restrict base,se@[normalized,restrict base],le,re)
+            (low_zero_mask_proof_decomposed perturb bits)in
         let additive operation x y =
           if low_zero_bits y>=bits then erase x y(fun masked->E.binary operation x masked)
           else if operation<>E.Minus&&low_zero_bits x>=bits then
@@ -247,29 +309,37 @@ let low_zero_algebra_candidate_extended cost expression =
             (match factor x y with Some _ as result->result|None->factor y x)
         |_ ->None)
     |_ ->None in
+  let factor_high_decomposed node bits =
+    let quotient =
+      E.unary (E.Uext bits) (E.restrict ~lo:bits ~hi:(width - 1) node)
+    in
+    let shifted = E.binary E.Lsl quotient (constant width (Z.of_int bits)) in
+    let factored = E.binary E.Mul (constant width (Z.shift_left Z.one bits)) quotient in
+    let masked = E.binary E.And (top_mask width bits) node in
+    (factored, [ masked, shifted ], [ shifted, factored ])
+  in
   let truncated_product left right swapped =
     let prove base split extension =
       if extension < 1 || low_zero_bits right < extension then None
       else Option.map
-        (fun edges ->
-          let masked = E.binary E.And (top_mask width extension) right in
+        (fun (se, le, re) ->
           let high = E.unary (E.Uext split)
               (E.restrict ~lo:split ~hi:(width - 1) base) in
+          let high_sh = E.binary E.Lsl high (constant width (Z.of_int split)) in
           let high_term = E.binary E.Mul
               (constant width (Z.shift_left Z.one split)) high in
+          let base_expanded_sh = E.binary E.Plus left high_sh in
           let base_expanded = E.binary E.Plus left high_term in
-          let quotient = E.unary (E.Uext extension)
-              (E.restrict ~lo:extension ~hi:(width - 1) right) in
-          let right_factored = E.binary E.Mul
-              (constant width (Z.shift_left Z.one extension)) quotient in
+          let right_factored, rf_smt, rf_lin = factor_high_decomposed right extension in
           let bridge_left = if swapped then E.binary E.Mul right_factored left
             else E.binary E.Mul left right_factored in
           let bridge_right = if swapped then E.binary E.Mul right_factored base_expanded
             else E.binary E.Mul base_expanded right_factored in
           (if swapped then E.binary E.Mul right base else E.binary E.Mul base right),
-          edges @ [ base, base_expanded; masked, right_factored ],
-          [ bridge_left, bridge_right ])
-        (low_zero_mask_proof right extension)
+          se @ [ base, base_expanded_sh ] @ rf_smt,
+          le @ [ high_sh, high_term ] @ rf_lin,
+          re @ [ bridge_left, bridge_right ])
+        (low_zero_mask_proof_decomposed right extension)
     in
     match left with
     | E.Unary { f = E.Uext extension;
@@ -291,20 +361,62 @@ let low_zero_algebra_candidate_extended cost expression =
         | None -> None)
     | _ -> None
   in
+  let normalize_xor_delta_ring node =
+    if low_zero_bits node >= 1 then (node, [])
+    else
+      match node with
+      | E.Binary { f = (E.Plus | E.Minus); _ } ->
+          let rec flatten sign acc = function
+            | E.Binary { f = E.Plus; x; y; _ } -> flatten sign (flatten sign acc x) y
+            | E.Binary { f = E.Minus; x; y; _ } -> flatten (not sign) (flatten sign acc x) y
+            | E.Unary { f = E.Minus; x; _ } -> flatten (not sign) acc x
+            | term -> (sign, term) :: acc
+          in
+          let terms = flatten true [] node in
+          if List.length terms > 16 then (node, [])
+          else
+            let found =
+              List.find_map
+                (fun (sign, term) ->
+                  match term with
+                  | E.Binary { f = E.Xor; x = a; y = b; _ } ->
+                      let try_base base pert =
+                        if low_zero_bits pert < 1 then None
+                        else
+                          let target =
+                            if sign then E.binary E.Minus term base
+                            else E.binary E.Minus base term
+                          in
+                          if Rewrite.samples_agree node target then
+                            Some (target, [ node, target ])
+                          else None
+                      in
+                      (match try_base a b with
+                      | Some _ as res -> res
+                      | None -> try_base b a)
+                  | _ -> None)
+                terms
+            in
+            Option.value found ~default:(node, [])
+      | _ -> (node, [])
+  in
   let nilpotent left right =
-    let left_bits = low_zero_bits left and right_bits = low_zero_bits right in
+    let left_n, left_ring = normalize_xor_delta_ring left in
+    let right_n, right_ring = normalize_xor_delta_ring right in
+    let left_bits = low_zero_bits left_n and right_bits = low_zero_bits right_n in
     if left_bits < 1 || right_bits < 1 || left_bits + right_bits < width then None
     else
-      Option.bind (low_zero_mask_proof left left_bits) (fun left_edges ->
+      Option.bind (low_zero_mask_proof_decomposed left_n left_bits) (fun (ls, ll, lr) ->
           Option.map
-            (fun right_edges ->
-              let left_masked = E.binary E.And (top_mask width left_bits) left
-              and right_masked = E.binary E.And (top_mask width right_bits) right in
-              let zero_bridge = E.binary E.Mul zero (E.binary E.Plus left right) in
-              zero, left_edges @ right_edges
-                    @ [ E.binary E.Mul left_masked right_masked, zero_bridge ],
-              [ zero_bridge, zero ])
-            (low_zero_mask_proof right right_bits))
+            (fun (rs, rl, rr) ->
+              let left_factored, lf_smt, lf_lin = factor_high_decomposed left_n left_bits
+              and right_factored, rf_smt, rf_lin = factor_high_decomposed right_n right_bits in
+              zero,
+              ls @ rs @ lf_smt @ rf_smt,
+              ll @ rl @ lf_lin @ rf_lin,
+              left_ring @ right_ring @ lr @ rr
+              @ [ E.binary E.Mul left_factored right_factored, zero ])
+            (low_zero_mask_proof_decomposed right_n right_bits))
   in
   let bilinear () =
     let ac_memo=Nodes.create 128 in
@@ -406,7 +518,7 @@ let low_zero_algebra_candidate_extended cost expression =
     let correction_proof base delta term =
       let direct = E.binary E.Mul base delta in
       if E.is_equal term direct || E.is_equal term (E.binary E.Mul delta base)
-      then Some (term, [], [])
+      then Some (term, [], [], [])
       else match term with
         | E.Binary { f = E.Mul; x; y; _ } ->
             let raw_delta, factor, swapped =
@@ -431,7 +543,7 @@ let low_zero_algebra_candidate_extended cost expression =
                  (match delta with E.Binary { f = E.Minus; y; _ } -> y | _ -> base)
                  raw_delta
             then Some ((if swapped then E.binary E.Mul normalized_delta base
-                        else E.binary E.Mul base normalized_delta), delta_edges, ac_rings)
+                        else E.binary E.Mul base normalized_delta), delta_edges, [], ac_rings)
             else
               let low_slice = function
                 | E.Binary { f = E.And; x; y; _ } as original ->
@@ -453,8 +565,8 @@ let low_zero_algebra_candidate_extended cost expression =
               in
               let try_truncated left right swapped =
                 match truncated_product left right swapped with
-                | Some (candidate, edges, rings) ->
-                    Some (candidate, delta_edges @ edges, ac_rings @ rings)
+                | Some (candidate, edges, lin_edges, rings) ->
+                    Some (candidate, delta_edges @ edges, lin_edges, ac_rings @ rings)
                 | None -> None
               in
               (match try_truncated x y false with
@@ -465,9 +577,9 @@ let low_zero_algebra_candidate_extended cost expression =
                       let try_low factor other swapped = match low_slice factor with
                         | Some (original, canonical) ->
                             (match truncated_product canonical other swapped with
-                            | Some (candidate, edges, rings) ->
+                            | Some (candidate, edges, lin_edges, rings) ->
                                 Some (candidate, (original, canonical) :: delta_edges @ edges,
-                                      ac_rings @ rings)
+                                      lin_edges, ac_rings @ rings)
                             | None -> None)
                         | None -> None
                       in
@@ -480,24 +592,25 @@ let low_zero_algebra_candidate_extended cost expression =
       let da = E.binary E.Minus ap a and db = E.binary E.Minus bp b in
       let ku = low_zero_bits u and kv = low_zero_bits v in
       if ku < 1 || kv < 1 || ku + kv < width then None
-      else Option.bind (correction_proof a db term_a) (fun (norm_a, edges_a, rings_a) ->
-          Option.bind (correction_proof b da term_b) (fun (norm_b, edges_b, rings_b) ->
-          Option.bind (low_zero_mask_proof da ku) (fun ea ->
+      else Option.bind (correction_proof a db term_a) (fun (norm_a, edges_a, lin_a, rings_a) ->
+          Option.bind (correction_proof b da term_b) (fun (norm_b, edges_b, lin_b, rings_b) ->
+          Option.bind (low_zero_mask_proof_decomposed da ku) (fun (sa, la, ra) ->
           Option.map
-            (fun eb ->
-              let da_m = E.binary E.And (top_mask width ku) da
-              and db_m = E.binary E.And (top_mask width kv) db in
+            (fun (sb, lb, rb) ->
+              let da_f, da_smt, da_lin = factor_high_decomposed da ku
+              and db_f, db_smt, db_lin = factor_high_decomposed db kv in
               let ab = E.binary E.Mul a b in
-              let zero_bridge = E.binary E.Mul zero (E.binary E.Plus da db) in
               let grouped = if swapped then E.binary E.Plus norm_b norm_a
                 else E.binary E.Plus norm_a norm_b in
               let normalized = E.binary E.Minus top_product grouped in
-              ab, edges_a @ edges_b @ ea @ eb
-                    @ [ E.binary E.Mul da_m db_m, zero_bridge ],
-              rings_a @ rings_b
+              ab,
+              edges_a @ edges_b @ sa @ sb @ da_smt @ db_smt,
+              lin_a @ lin_b @ la @ lb @ da_lin @ db_lin,
+              rings_a @ rings_b @ ra @ rb
               @ [ normalized, E.binary E.Plus ab (E.binary E.Mul da db);
-                  zero_bridge, zero; E.binary E.Plus ab zero, ab ])
-            (low_zero_mask_proof db kv))))
+                  E.binary E.Mul da_f db_f, zero;
+                  E.binary E.Plus ab zero, ab ])
+            (low_zero_mask_proof_decomposed db kv))))
     in
     let reduced_bilinear () =
       let factors = function
@@ -539,16 +652,19 @@ let low_zero_algebra_candidate_extended cost expression =
                       let da = E.binary E.Minus ap a and db = E.binary E.Minus bp b in
                       let ku = low_zero_bits u and kv = low_zero_bits v in
                       if ku < 1 || kv < 1 || ku + kv < width then None
-                      else Option.bind (low_zero_mask_proof da ku) (fun ea ->
-                        Option.map (fun eb ->
-                          let da_m = E.binary E.And (top_mask width ku) da
-                          and db_m = E.binary E.And (top_mask width kv) db in
+                      else Option.bind (low_zero_mask_proof_decomposed da ku) (fun (sa, la, ra) ->
+                        Option.map (fun (sb, lb, rb) ->
+                          let da_f, da_smt, da_lin = factor_high_decomposed da ku
+                          and db_f, db_smt, db_lin = factor_high_decomposed db kv in
                           let ab = E.binary E.Mul a b in
-                          let zero_bridge = E.binary E.Mul zero (E.binary E.Plus da db) in
-                          ab, ea @ eb @ [ E.binary E.Mul da_m db_m, zero_bridge ],
-                          [ expression, E.binary E.Plus ab (E.binary E.Mul da db);
-                            zero_bridge, zero; E.binary E.Plus ab zero, ab ])
-                          (low_zero_mask_proof db kv))
+                          ab,
+                          sa @ sb @ da_smt @ db_smt,
+                          la @ lb @ da_lin @ db_lin,
+                          ra @ rb
+                          @ [ expression, E.binary E.Plus ab (E.binary E.Mul da db);
+                              E.binary E.Mul da_f db_f, zero;
+                              E.binary E.Plus ab zero, ab ])
+                          (low_zero_mask_proof_decomposed db kv))
                   | _ -> None)
               | _ -> None)) |> List.find_opt (fun _ -> true)
       | _ -> None
@@ -579,8 +695,8 @@ let low_zero_algebra_candidate_extended cost expression =
                              else if correction a bp b second && correction b ap a first
                              then prove top_product ap u a bp v b second first true
                              else None)))
-        |> List.map (fun (candidate, edges, rings) ->
-               candidate, edges, reassociation @ rings)
+        |> List.map (fun (candidate, edges, lin_edges, rings) ->
+               candidate, edges, lin_edges, reassociation @ rings)
         |> List.find_opt (fun _ -> true)
     | _ -> None
   in
@@ -694,6 +810,20 @@ let restrict_pullup_candidate cost expression =
         Some(E.restrict~lo:0~hi:left_hi(E.binary operation left right))
     |_ ->None in
   match candidate with Some value when cost value<cost expression->Some value|_->None
+
+let low_zero_algebra_candidate_extended cost expression =
+  Option.map
+    (fun (cand, smt, lin, ring) -> (cand, smt @ lin, ring))
+    (low_zero_algebra_candidate_decomposed_extended cost expression)
+
+let low_zero_ideal_candidate_decomposed cost expression = match expression with
+  |E.Binary { f=E.And;_ }|E.Unary { f=E.Restrict { lo=0;_ };_ }->
+      low_zero_algebra_candidate_decomposed_extended cost expression
+  |_ ->None
+
+let low_zero_algebra_candidate_decomposed cost expression = match expression with
+  |E.Binary { f=E.And;_ }|E.Unary { f=E.Restrict { lo=0;_ };_ }->None
+  |_ ->low_zero_algebra_candidate_decomposed_extended cost expression
 
 let low_zero_ideal_candidate cost expression = match expression with
   |E.Binary { f=E.And;_ }|E.Unary { f=E.Restrict { lo=0;_ };_ }->

@@ -532,6 +532,16 @@ let rec ring_polynomial_candidate ?(max_operations = 50_000)
       | None -> try_strategy strategy_b)
   | _ -> None
 
+let rec has_nonlinear_mul = function
+  | E.Binary { f = E.Mul; x; y; _ } ->
+      (Option.is_none (constant_value x) && Option.is_none (constant_value y))
+      || has_nonlinear_mul x || has_nonlinear_mul y
+  | E.Unary { x; _ } -> has_nonlinear_mul x
+  | E.Binary { x; y; _ } -> has_nonlinear_mul x || has_nonlinear_mul y
+  | E.Ite { c; t; e; _ } ->
+      has_nonlinear_mul c || has_nonlinear_mul t || has_nonlinear_mul e
+  | _ -> false
+
 let ring_not_bridge_candidate cost expression =
   if cost expression > 16_384
      || Greysynth_utils.Utils.dag_size_bounded ~limit:4096 expression > 4096
@@ -547,6 +557,22 @@ let ring_not_bridge_candidate cost expression =
             | E.Unary { f = E.Minus; x; _ } -> E.unary E.Minus (rewrite x)
             | E.Binary { f = (E.Plus | E.Minus | E.Mul as operation); x; y; _ } ->
                 E.binary operation (rewrite x) (rewrite y)
+            | E.Binary { f = E.Lsl; x; y = E.Cst amount; _ } ->
+                let w = E.sizeof node in
+                let shift = Bitvector.value_of amount in
+                if Z.sign shift >= 0 && Z.lt shift (Z.of_int w)
+                   && has_nonlinear_mul x then (
+                  let x' = rewrite x in
+                  let rebuilt = E.binary E.Lsl x' (E.constant amount) in
+                  let s = Z.to_int shift in
+                  let bridge =
+                    if s = 0 then x'
+                    else E.binary E.Mul (constant w (Z.shift_left Z.one s)) x'
+                  in
+                  if not (E.is_equal rebuilt bridge) then
+                    linear_mba_equalities := (rebuilt, bridge) :: !linear_mba_equalities;
+                  bridge)
+                else node
             | E.Unary { f = E.Not; x; _ } as original ->
                 let bridge =
                   E.binary E.Minus (constant (E.sizeof original) (Z.neg Z.one)) x
@@ -578,14 +604,6 @@ let ring_not_bridge_candidate cost expression =
           else None)
 
 let opaque_ring_polynomial_candidate cost expression =
-  let rec has_nonlinear_mul=function
-    |E.Binary { f=E.Mul;x;y;_ }->
-        (Option.is_none(constant_value x)&&Option.is_none(constant_value y))
-        ||has_nonlinear_mul x||has_nonlinear_mul y
-    |E.Unary { x;_ }->has_nonlinear_mul x
-    |E.Binary { x;y;_ }->has_nonlinear_mul x||has_nonlinear_mul y
-    |E.Ite { c;t;e;_ }->has_nonlinear_mul c||has_nonlinear_mul t||has_nonlinear_mul e
-    |_ ->false in
   if cost expression<16||cost expression>8192||not(has_nonlinear_mul expression)
   then None else
   let memo=Nodes.create 128 and bridges=ref[]in
@@ -629,35 +647,116 @@ let deep_opaque_ring_polynomial_candidate cost expression =
       |E.Binary { f=(E.Plus|E.Minus|E.Mul);x;y;_ }->collect x;collect y
       |_ ->())in
   collect expression;
-  let memo=Nodes.create 128 and bridges=ref[]in
+  let memo=Nodes.create 128 and bw_memo=Nodes.create 128
+  and bridges=ref[] and ring_bridges=ref[] in
+  let rec rewrite_bw node = match Nodes.find_opt bw_memo node with
+    | Some value -> value
+    | None ->
+        let value = match node with
+          | (E.Unary { f = E.Not; x; _ } as original) ->
+              let x' = rewrite_bw x in
+              let canonical = match x' with
+                | E.Unary { f = E.Not; x = inner; _ } -> inner
+                | _ -> E.unary E.Not x'
+              in
+              if not (E.is_equal (E.unary E.Not x') canonical) then
+                bridges := (E.unary E.Not x', canonical) :: !bridges;
+              ignore original;
+              canonical
+          | E.Unary { f; x; _ } -> E.unary f (rewrite_bw x)
+          | E.Binary { f = (E.And | E.Or | E.Xor as operation); x; y; _ } ->
+              let x' = rewrite_bw x and y' = rewrite_bw y in
+              let rebuilt = E.binary operation x' y' in
+              let canonical = match operation, x', y' with
+                | E.Xor, E.Unary { f = E.Not; x = a; _ }, E.Unary { f = E.Not; x = b; _ } ->
+                    let left, right = if E.compare a b <= 0 then a, b else b, a in
+                    E.binary E.Xor left right
+                | E.Xor, E.Unary { f = E.Not; x = a; _ }, b
+                | E.Xor, b, E.Unary { f = E.Not; x = a; _ } ->
+                    let left, right = if E.compare a b <= 0 then a, b else b, a in
+                    E.unary E.Not (E.binary E.Xor left right)
+                | _ ->
+                    if E.compare y' x' < 0 then E.binary operation y' x' else rebuilt
+              in
+              if not (E.is_equal rebuilt canonical) then
+                bridges := (rebuilt, canonical) :: !bridges;
+              canonical
+          | E.Binary { f = E.Minus; x = E.Unary { f = E.Not; x = a; _ }; y = b; _ } ->
+              let a' = rewrite_bw a and b' = rewrite_bw b in
+              let rebuilt = E.binary E.Minus (E.unary E.Not a') b' in
+              let left, right = if E.compare a' b' <= 0 then a', b' else b', a' in
+              let canonical = E.unary E.Not (E.binary E.Plus left right) in
+              if not (E.is_equal rebuilt canonical) then
+                bridges := (rebuilt, canonical) :: !bridges;
+              canonical
+          | E.Binary { f = E.Plus; x = E.Unary { f = E.Not; x = a; _ }; y = b; _ } ->
+              let a' = rewrite_bw a and b' = rewrite_bw b in
+              let rebuilt = E.binary E.Plus (E.unary E.Not a') b' in
+              let canonical = E.unary E.Not (E.binary E.Minus a' b') in
+              if not (E.is_equal rebuilt canonical) then
+                bridges := (rebuilt, canonical) :: !bridges;
+              canonical
+          | E.Binary { f = E.Plus; x = b; y = E.Unary { f = E.Not; x = a; _ }; _ } ->
+              let a' = rewrite_bw a and b' = rewrite_bw b in
+              let rebuilt = E.binary E.Plus b' (E.unary E.Not a') in
+              let canonical = E.unary E.Not (E.binary E.Minus a' b') in
+              if not (E.is_equal rebuilt canonical) then
+                bridges := (rebuilt, canonical) :: !bridges;
+              canonical
+          | E.Binary { f = (E.Plus | E.Mul as operation); x; y; _ } ->
+              let x' = rewrite_bw x and y' = rewrite_bw y in
+              let rebuilt = E.binary operation x' y' in
+              let canonical =
+                if E.compare y' x' < 0 then E.binary operation y' x' else rebuilt
+              in
+              if not (E.is_equal rebuilt canonical) then
+                (if operation = E.Mul then ring_bridges := (rebuilt, canonical) :: !ring_bridges
+                 else bridges := (rebuilt, canonical) :: !bridges);
+              canonical
+          | E.Binary { f; x; y; _ } -> E.binary f (rewrite_bw x) (rewrite_bw y)
+          | E.Ite { c; t; e; _ } -> E.ite (rewrite_bw c) (rewrite_bw t) (rewrite_bw e)
+          | _ -> node
+        in
+        Nodes.add bw_memo node value;
+        value
+  in
   let rec rewrite node=match Nodes.find_opt memo node with Some value->value|None->
     let value=match node with
       |E.Unary { f=E.Minus;x;_ }->E.unary E.Minus(rewrite x)
       |E.Binary { f=(E.Plus|E.Minus|E.Mul as f);x;y;_ }->E.binary f(rewrite x)(rewrite y)
+      |E.Binary { f=E.Lsl;x;y=E.Cst amount;_ } ->
+          let w = E.sizeof node in
+          let shift = Bitvector.value_of amount in
+          if Z.sign shift >= 0 && Z.lt shift (Z.of_int w) then (
+            let x' = rewrite x in
+            let rebuilt = E.binary E.Lsl x' (E.constant amount) in
+            let s = Z.to_int shift in
+            let canonical =
+              if s = 0 then x'
+              else E.binary E.Mul (constant w (Z.shift_left Z.one s)) x'
+            in
+            if not (E.is_equal rebuilt canonical) then
+              bridges := (rebuilt, canonical) :: !bridges;
+            canonical)
+          else node
       |(E.Unary { f=E.Not;x;_ }as original)->
           let paired=Nodes.mem direct x in
           let ring=match x with
             |E.Unary { f=E.Minus;_ }|E.Binary { f=(E.Plus|E.Minus|E.Mul);_ }->true|_->false in
-          let canonical=if ring||paired then
-              E.binary E.Minus(E.unary E.Minus(rewrite x))(constant(E.sizeof x)Z.one)
-            else E.unary E.Not(rewrite x)in
-          if not(E.is_equal original canonical)then bridges:=(original,canonical)::!bridges;
-          canonical
-      |(E.Binary { f=(E.And|E.Or|E.Xor as operation);x;y;_ }as original)->
-          let canonical=match operation,x,y with
-            |E.Xor,E.Unary { f=E.Not;x=a;_ },b
-            |E.Xor,b,E.Unary { f=E.Not;x=a;_ }->
-                let left,right=if E.compare a b<=0 then a,b else b,a in
-                E.unary E.Not(E.binary E.Xor left right)
-            |_ ->if E.compare y x<0 then E.binary operation y x else E.binary operation x y in
-          if not(E.is_equal original canonical)then bridges:=(original,canonical)::!bridges;
-          canonical
+          if ring||paired then (
+            let x' = rewrite x in
+            let not_x' = E.unary E.Not x' in
+            let canonical = E.binary E.Minus(E.unary E.Minus x')(constant(E.sizeof x)Z.one) in
+            bridges:=(not_x',canonical)::!bridges;
+            canonical)
+          else rewrite_bw original
+      |(E.Binary { f=(E.And|E.Or|E.Xor);_ }as original)-> rewrite_bw original
       |_ ->node in Nodes.add memo node value;value in
   let substituted=rewrite expression in
   match ring_polynomial_candidate ~max_operations:200_000 ~max_monomials:4096
       ~max_degree:16 cost substituted with
   |Some candidate when cost candidate<cost expression->
-      Some(candidate,List.rev !bridges,[substituted,candidate])
+      Some(candidate,List.rev !bridges,List.rev !ring_bridges@[substituted,candidate])
   |_ ->opaque_ring_polynomial_candidate cost expression
 
 let complementary_slice_refine_candidate cost expression =
